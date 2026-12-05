@@ -31,6 +31,8 @@ export function Send() {
   const w = useWallet();
   const [step, setStep] = useState<Step>('form');
   const [to, setTo] = useState('');
+  /** Сообщение в Telegram, откуда подставлен адрес (ссылка сохранится в истории) */
+  const [source, setSource] = useState<{ peerId: string; messageId: number; address: string } | null>(null);
   const [amount, setAmount] = useState('');
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [balanceRaw, setBalanceRaw] = useState<bigint | null>(null);
@@ -84,6 +86,7 @@ export function Send() {
       ? `Подставить адрес ${short} и сумму ${s.amount} USDT из переписки с ${peer?.name}?`
       : `Подставить адрес ${short} из переписки с ${peer?.name}? Сумму не нашёл, введите её сами.`;
     if (!(await confirmMsg(msg))) return;
+    if (peer) setSource({ peerId: peer.id, messageId: s.messageId, address: s.address });
     setTo(s.address);
     if (s.amount) setAmount(s.amount);
   };
@@ -140,7 +143,7 @@ export function Send() {
       privateKey: key.privateKey, from: key.address, to: dest, amountRaw: st.amountRaw,
       usdtContract, feeLimitSun: pc.feeLimitSun, refBlock,
     });
-    const { txID } = await api.broadcast(tx);
+    const { txID } = await api.broadcast(tx, source && source.address === dest ? { peerId: source.peerId, messageId: source.messageId } : undefined);
     update(i, { state: 'sent', txId: txID });
     for (let n = 0; n < 60; n++) {
       await sleep(3000);

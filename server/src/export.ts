@@ -1,8 +1,13 @@
 import ExcelJS from 'exceljs';
-import type { TxRow } from './db.js';
+import { parseTgSource, type TxRow } from './db.js';
+
+function tgCells(t: TxRow): string[] {
+  const s = parseTgSource(t.tg_source);
+  return s ? [s.peerName, s.snippet, s.link] : ['', '', ''];
+}
 import { formatTrx, formatUsdt } from './money.js';
 
-const HEADERS = ['Дата (UTC)', 'Направление', 'Контрагент', 'Имя контакта', 'Сумма USDT', 'Комиссия TRX', 'Энергия', 'Статус', 'Метка', 'Категория', 'Комментарий', 'Подозрительная', 'Хэш', 'Ссылка'];
+const HEADERS = ['Дата (UTC)', 'Направление', 'Контрагент', 'Имя контакта', 'Сумма USDT', 'Комиссия TRX', 'Энергия', 'Статус', 'Метка', 'Категория', 'Комментарий', 'Подозрительная', 'Хэш', 'Ссылка', 'Telegram: чат', 'Telegram: сообщение', 'Telegram: ссылка'];
 
 const STATUS: Record<string, string> = { pending: 'отправлено', confirmed: 'подтверждено', failed: 'ошибка' };
 
@@ -24,6 +29,7 @@ function rowsFor(txs: TxRow[], explorerTx: string, contactName: (a: string) => s
     t.suspicious ? 'да' : '',
     t.tx_hash,
     explorerTx + t.tx_hash,
+    ...tgCells(t),
   ]);
 }
 

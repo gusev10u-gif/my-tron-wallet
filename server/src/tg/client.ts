@@ -2,6 +2,12 @@ import { readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { TelegramClient, Api } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 import { extractPaymentSuggestions, type ChatMessage, type PaymentSuggestion } from './extract.js';
+import type { TgSource } from '../db.js';
+
+/** Ссылка на сообщение в личном чате: открывает его в приложении Telegram. */
+export function messageLink(userId: string, messageId: number): string {
+  return `tg://openmessage?user_id=${userId}&message_id=${messageId}`;
+}
 
 /**
  * Подключение к аккаунту владельца (сессия «Wallet»).
@@ -88,6 +94,28 @@ export class TgService {
     const p = this.peers.get(id);
     if (!p) throw new Error('Этот чат не из списка последних, обновите список');
     return p;
+  }
+
+  /**
+   * Проверяет, что в сообщении messageId чата id действительно есть адрес, и возвращает
+   * данные для истории со ссылкой на это сообщение.
+   */
+  async messageSource(id: string, messageId: number, address: string): Promise<TgSource | null> {
+    const c = await this.getClient();
+    const peer = this.peer(id);
+    const [m] = await c.getMessages(peer, { ids: [messageId] });
+    if (!m || typeof m.message !== 'string' || !m.message.includes(address)) return null;
+    const text = m.message.replace(/\s+/g, ' ').trim();
+    return {
+      peerId: id,
+      peerName: [peer.firstName, peer.lastName].filter(Boolean).join(' ') || peer.username || id,
+      username: peer.username ?? null,
+      messageId,
+      date: m.date * 1000,
+      fromMe: !!m.out,
+      snippet: text.length > 160 ? text.slice(0, 157) + '…' : text,
+      link: messageLink(id, messageId),
+    };
   }
 
   async suggestions(id: string, exclude: string[]): Promise<PaymentSuggestion[]> {

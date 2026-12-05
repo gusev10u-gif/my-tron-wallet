@@ -16,3 +16,17 @@ describe('uncommented payments', () => {
     expect(s.listTx({ uncommented: true }).map((t) => t.tx_hash[0])).toEqual(['b']);
   });
 });
+
+import { messageLink } from '../src/tg/client.js';
+import { parseTgSource } from '../src/db.js';
+describe('telegram source', () => {
+  it('stores the message link with the transaction', () => {
+    const s = new Store(':memory:');
+    const h = 'f'.repeat(64);
+    s.insertTx({ ...base, tx_hash: h, time: 1, direction: 'out', status: 'pending', suspicious: 0 });
+    const link = messageLink('42', 7);
+    expect(link).toBe('tg://openmessage?user_id=42&message_id=7');
+    s.setTxSource(h, { peerId: '42', peerName: 'Иван', username: null, messageId: 7, date: 1, fromMe: false, snippet: 'кидай сюда', link });
+    expect(parseTgSource(s.getTx(h)!.tg_source)?.link).toBe(link);
+  });
+});

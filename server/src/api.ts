@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.js';
-import type { Store, TxRow } from './db.js';
+import { parseTgSource, type Store, type TxRow } from './db.js';
 import { isTronAddress, TronGridError, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
 import { verifyInitData } from './auth.js';
 import { getBalanceView } from './balance.js';
@@ -43,6 +43,7 @@ function txView(t: TxRow, contactName: string | null) {
     note: t.note,
     suspicious: !!t.suspicious,
     failReason: t.fail_reason,
+    tgSource: parseTgSource(t.tg_source),
   };
 }
 
@@ -174,7 +175,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     api.post('/broadcast', async (req, reply) => {
       const a = needAddr(reply);
       if (!a) return;
-      const tx = (req.body as { tx?: SignedTx }).tx;
+      const body = req.body as { tx?: SignedTx; source?: { peerId?: unknown; messageId?: unknown } };
+      const tx = body.tx;
       let v;
       try {
         v = verifySignedTransfer(tx as SignedTx, a, config.usdtContract);
@@ -195,6 +197,16 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         block: null,
         suspicious: 0,
       });
+      // Адрес взят из переписки: сохраняем ссылку на сообщение, если оно правда содержит этот адрес.
+      const src = z.object({ peerId: z.string().regex(/^\d{1,20}$/), messageId: z.number().int().positive() }).safeParse(body.source);
+      if (src.success && d.tg?.configured) {
+        try {
+          const s = await d.tg.messageSource(src.data.peerId, src.data.messageId, v.to);
+          if (s) store.setTxSource(v.txID, s);
+        } catch (e) {
+          req.log.warn(`tg source: ${(e as Error).message}`);
+        }
+      }
       return { txID: v.txID };
     });
 
