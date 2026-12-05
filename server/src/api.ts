@@ -4,8 +4,8 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.js';
-import type { Store, TxRow } from './db.js';
-import { isTronAddress, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
+import { parseTgSource, type Store, type TxRow } from './db.js';
+import { isTronAddress, TronGridError, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
 import { verifyInitData } from './auth.js';
 import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
@@ -23,6 +23,10 @@ export interface ApiDeps {
   tg?: TgService;
   /** Для webhook-режима бота */
   webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
+}
+
+export function testNoticeText(amountRaw: string): string {
+  return `Проверь тест ${formatUsdt(amountRaw).replace(/\.00$/, '')} USDT`;
 }
 
 function txView(t: TxRow, contactName: string | null) {
@@ -43,6 +47,7 @@ function txView(t: TxRow, contactName: string | null) {
     note: t.note,
     suspicious: !!t.suspicious,
     failReason: t.fail_reason,
+    tgSource: parseTgSource(t.tg_source),
   };
 }
 
@@ -55,6 +60,18 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   if (d.webhook) app.post(d.webhook.path, d.webhook.handler as never);
 
   // ---- API для Mini App: только владелец, проверка initData на каждом запросе ----
+  // До регистрации маршрутов: иначе (после await register статики) обработчик не применяется к /api.
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'bad request', issues: err.issues });
+    if (err instanceof TronGridError) {
+      req.log.warn(err.message);
+      const busy = err.status === 429;
+      return reply.code(503).send({ error: busy ? 'Сеть TRON сейчас ограничивает запросы. Повторите через минуту.' : 'Сеть TRON временно недоступна. Повторите позже.' });
+    }
+    req.log.error(err);
+    return reply.code(500).send({ error: 'internal error' });
+  });
+
   app.register(async (api) => {
     api.addHook('onRequest', async (req, reply) => {
       const h = req.headers.authorization ?? '';
@@ -107,6 +124,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
           from: z.coerce.number().optional(),
           to: z.coerce.number().optional(),
           q: z.string().max(100).optional(),
+          uncommented: z.enum(['1', 'true']).transform(() => true).optional(),
           limit: z.coerce.number().int().min(1).max(500).default(50),
           offset: z.coerce.number().int().min(0).default(0),
         })
@@ -120,6 +138,16 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const body = z.object({ label: s, category: s, note: s }).parse(req.body);
       if (!store.updateTxNotes(hash, body)) return reply.code(404).send({ error: 'not found' });
       return txView(store.getTx(hash)!, store.contactName(store.getTx(hash)!.counterparty));
+    });
+
+    /** Переслать в «Избранное» сообщение, из которого взят адрес этой транзакции. */
+    api.post('/transactions/:hash/tg-forward', async (req, reply) => {
+      const { hash } = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      const src = parseTgSource(store.getTx(hash)?.tg_source);
+      if (!src) return reply.code(404).send({ error: 'У этой транзакции нет сообщения-источника' });
+      if (!d.tg || !d.tg.configured) return reply.code(409).send({ error: 'Telegram не подключён' });
+      await d.tg.forwardToSaved(src.peerId, src.messageId);
+      return { ok: true };
     });
 
     api.get('/contacts', async () => store.listContacts());
@@ -145,13 +173,13 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const q = z.object({ to: z.string(), amount: z.string().regex(/^\d+$/) }).parse(req.query);
       if (!isTronAddress(q.to)) return reply.code(400).send({ error: 'Неверный адрес получателя' });
       if (q.to === a) return reply.code(400).send({ error: 'Это ваш собственный адрес' });
-      const [energy, price, res, acc, recipient] = await Promise.all([
-        tron.estimateTransferEnergy(a, q.to, BigInt(q.amount), config.usdtContract),
-        tron.getEnergyPriceSun(),
-        tron.getResources(a),
-        tron.getAccount(a, config.usdtContract),
-        tron.getAccount(q.to, config.usdtContract),
-      ]);
+      // По очереди, а не разом: без ключа TronGrid пачка одновременных запросов упирается в лимит.
+      const energy = await tron.estimateTransferEnergy(a, q.to, BigInt(q.amount), config.usdtContract);
+      const price = await tron.getEnergyPriceSun();
+      const res = await tron.getResources(a);
+      const acc = await tron.getAccount(a, config.usdtContract);
+      // Данные получателя нужны только для подсказки о цене: их сбой не должен мешать отправке.
+      const recipient = await tron.getAccount(q.to, config.usdtContract).catch(() => null);
       const energyToBurn = Math.max(0, energy - res.energy);
       const bandwidthSun = res.bandwidth >= 345 ? 0 : 345 * 1000;
       const feeSun = energyToBurn * price + bandwidthSun;
@@ -164,7 +192,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         enoughTrx: acc.trxSun >= BigInt(feeSun),
         enoughUsdt: acc.usdtRaw >= BigInt(q.amount),
         newRecipient: !store.hasSentTo(q.to),
-        recipientActivated: recipient.activated,
+        recipientActivated: recipient ? recipient.activated : true,
         contactName: store.contactName(q.to),
       };
     });
@@ -173,7 +201,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     api.post('/broadcast', async (req, reply) => {
       const a = needAddr(reply);
       if (!a) return;
-      const tx = (req.body as { tx?: SignedTx }).tx;
+      const body = req.body as { tx?: SignedTx; source?: { peerId?: unknown; messageId?: unknown } };
+      const tx = body.tx;
       let v;
       try {
         v = verifySignedTransfer(tx as SignedTx, a, config.usdtContract);
@@ -194,6 +223,16 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         block: null,
         suspicious: 0,
       });
+      // Адрес взят из переписки: сохраняем ссылку на сообщение, если оно правда содержит этот адрес.
+      const src = z.object({ peerId: z.string().regex(/^\d{1,20}$/), messageId: z.number().int().positive() }).safeParse(body.source);
+      if (src.success && d.tg?.configured) {
+        try {
+          const s = await d.tg.messageSource(src.data.peerId, src.data.messageId, v.to);
+          if (s) store.setTxSource(v.txID, s);
+        } catch (e) {
+          req.log.warn(`tg source: ${(e as Error).message}`);
+        }
+      }
       return { txID: v.txID };
     });
 
@@ -238,6 +277,18 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       return { ok: true };
     });
 
+    /** После тестового перевода: «Проверь тест 11 USDT» собеседнику, которому платим. */
+    api.post('/tg/test-notice', async (req, reply) => {
+      const tg = needTg(reply);
+      if (!tg) return;
+      const b = z.object({ id: z.string().regex(/^\d{1,20}$/), txId: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.body);
+      const tx = store.getTx(b.txId);
+      if (!tx || tx.direction !== 'out' || tx.status === 'failed') return reply.code(404).send({ error: 'Тестовый перевод не найден' });
+      const text = testNoticeText(tx.amount_raw);
+      await tg.sendText(b.id, text);
+      return { ok: true, text };
+    });
+
     api.get('/export', async (req, reply) => {
       const q = z.object({ format: z.enum(['csv', 'xlsx']).default('csv'), period: z.enum(['month', 'year', 'all']).default('all') }).parse(req.query);
       const r = periodRange(q.period);
@@ -271,11 +322,6 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     app.get('/', async () => 'Mini App ещё не собрана (npm run build -w miniapp).');
   }
 
-  app.setErrorHandler((err, req, reply) => {
-    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'bad request', issues: err.issues });
-    req.log.error(err);
-    return reply.code(500).send({ error: 'internal error' });
-  });
 
   // Mini App открывается в iframe Telegram Web, поэтому X-Frame-Options не ставим;
   // поэтому ограничиваемся базовыми заголовками.

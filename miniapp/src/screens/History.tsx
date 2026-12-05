@@ -10,8 +10,9 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
 export function TxItem({ t, onOpen }: { t: Tx; onOpen?: (t: Tx) => void }) {
   const d = new Date(t.time);
   return (
-    <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default' }}>
-      <div>
+    <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default', alignItems: 'center' }}>
+      <span className="txicon">{t.direction === 'in' ? '↓' : '↑'}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
         <div>{t.contactName ?? t.label ?? short(t.counterparty)}{t.status === 'pending' ? ' ⏳' : t.status === 'failed' ? ' ❌' : ''}</div>
         <div className="hint">
           {d.toLocaleDateString('ru-RU')} {d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
@@ -50,6 +51,20 @@ function TxDetails({ t, onClose, onSaved }: { t: Tx; onClose: () => void; onSave
         <div className="between"><span className="hint">Статус</span><span>{t.status === 'confirmed' ? 'подтверждено' : t.status === 'pending' ? 'отправлено' : `ошибка${t.failReason ? ': ' + t.failReason : ''}`}</span></div>
         <button className="link" onClick={() => tg?.openLink(w.state.explorerTx + t.hash)}>Открыть в Tronscan ›</button>
       </div>
+      {t.tgSource && (
+        <div className="card">
+          <div className="hint">Адрес взят из Telegram</div>
+          <p style={{ margin: '4px 0' }}><b>{t.tgSource.peerName}</b> · {t.tgSource.fromMe ? 'вы писали' : 'писал(а)'} {new Date(t.tgSource.date).toLocaleString('ru-RU')}</p>
+          <p className="hint" style={{ margin: '0 0 8px' }}>«{t.tgSource.snippet}»</p>
+          <button className="secondary" onClick={async () => {
+            try {
+              await api.tgForwardSource(t.hash);
+              alertMsg('Сообщение переслано в «Избранное». Откройте его и нажмите стрелку рядом с сообщением, чтобы перейти к нему в чате.');
+            } catch (e) { alertMsg((e as Error).message); }
+          }}>Переслать сообщение в «Избранное»</button>
+          {t.tgSource.username && <button className="link" onClick={() => tg?.openTelegramLink(`https://t.me/${t.tgSource!.username}`)}>Открыть чат с {t.tgSource.peerName} ›</button>}
+        </div>
+      )}
       <label>Метка контрагента</label>
       <input value={label} maxLength={64} placeholder="Биржа, Поставщик…" onChange={(e) => setLabel(e.target.value)} />
       <label>Категория</label>

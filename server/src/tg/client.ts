@@ -2,6 +2,12 @@ import { readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { TelegramClient, Api } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 import { extractPaymentSuggestions, type ChatMessage, type PaymentSuggestion } from './extract.js';
+import type { TgSource } from '../db.js';
+
+/** Ссылка на сообщение в личном чате: открывает его в приложении Telegram. */
+export function messageLink(userId: string, messageId: number): string {
+  return `tg://openmessage?user_id=${userId}&message_id=${messageId}`;
+}
 
 /**
  * Подключение к аккаунту владельца (сессия «Wallet»).
@@ -90,6 +96,28 @@ export class TgService {
     return p;
   }
 
+  /**
+   * Проверяет, что в сообщении messageId чата id действительно есть адрес, и возвращает
+   * данные для истории со ссылкой на это сообщение.
+   */
+  async messageSource(id: string, messageId: number, address: string): Promise<TgSource | null> {
+    const c = await this.getClient();
+    const peer = this.peer(id);
+    const [m] = await c.getMessages(peer, { ids: [messageId] });
+    if (!m || typeof m.message !== 'string' || !m.message.includes(address)) return null;
+    const text = m.message.replace(/\s+/g, ' ').trim();
+    return {
+      peerId: id,
+      peerName: [peer.firstName, peer.lastName].filter(Boolean).join(' ') || peer.username || id,
+      username: peer.username ?? null,
+      messageId,
+      date: m.date * 1000,
+      fromMe: !!m.out,
+      snippet: text.length > 160 ? text.slice(0, 157) + '…' : text,
+      link: messageLink(id, messageId),
+    };
+  }
+
   async suggestions(id: string, exclude: string[]): Promise<PaymentSuggestion[]> {
     const c = await this.getClient();
     const msgs = await c.getMessages(this.peer(id), { limit: 30 });
@@ -103,6 +131,32 @@ export class TgService {
   async sendAddress(id: string, address: string, _network: string): Promise<void> {
     const c = await this.getClient();
     await c.sendMessage(this.peer(id), { message: address });
+  }
+
+  /** Ищет личный чат по id: сначала среди последних, иначе в списке диалогов. */
+  private async findUser(c: TelegramClient, id: string): Promise<Api.User> {
+    const known = this.peers.get(id);
+    if (known) return known;
+    for (const d of await c.getDialogs({ limit: 200 })) {
+      if (d.entity instanceof Api.User && d.entity.id.toString() === id) return d.entity;
+    }
+    throw new Error('Чат не найден в Telegram');
+  }
+
+  /**
+   * Пересылает сообщение-источник в «Избранное»: оттуда Telegram даёт перейти
+   * к нему в исходном чате (ссылки на сообщения личных чатов в Mini App не открываются).
+   */
+  async forwardToSaved(id: string, messageId: number): Promise<void> {
+    const c = await this.getClient();
+    const user = await this.findUser(c, id);
+    await c.forwardMessages('me', { messages: [messageId], fromPeer: user });
+  }
+
+  /** Текст составляет сервер (шаблон), из Mini App произвольный текст не принимается. */
+  async sendText(id: string, text: string): Promise<void> {
+    const c = await this.getClient();
+    await c.sendMessage(this.peer(id), { message: text });
   }
 
   async close() {

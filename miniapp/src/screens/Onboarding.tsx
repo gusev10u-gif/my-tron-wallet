@@ -24,6 +24,7 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
       <div>
         <h1>Новый кошелёк</h1>
         {network === 'nile' && <Banner kind="info">🧪 Тестовая сеть Nile — монеты ненастоящие.</Banner>}
+        {network === 'mainnet' && <Banner kind="warn">Основная сеть TRON — здесь настоящие деньги. Это новая сид-фраза, не та, что была в тестовой сети.</Banner>}
         <p>Сейчас на этом телефоне будет создана сид-фраза — единственный ключ к деньгам.</p>
         <div className="card">
           <p>• Запишите её на бумаге и храните отдельно от телефона.</p>
@@ -88,7 +89,7 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
           setStep('saving');
           try {
             const blob = await encryptSecret(mnemonic, p);
-            await saveSeedBlob(store, blob);
+            await saveSeedBlob(store, blob, network === 'mainnet' ? 'mainnet' : 'nile');
             localStorage.setItem('address', address);
             try {
               await api.setWallet(address);
