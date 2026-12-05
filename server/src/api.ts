@@ -60,6 +60,18 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   if (d.webhook) app.post(d.webhook.path, d.webhook.handler as never);
 
   // ---- API для Mini App: только владелец, проверка initData на каждом запросе ----
+  // До регистрации маршрутов: иначе (после await register статики) обработчик не применяется к /api.
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'bad request', issues: err.issues });
+    if (err instanceof TronGridError) {
+      req.log.warn(err.message);
+      const busy = err.status === 429;
+      return reply.code(503).send({ error: busy ? 'Сеть TRON сейчас ограничивает запросы. Повторите через минуту.' : 'Сеть TRON временно недоступна. Повторите позже.' });
+    }
+    req.log.error(err);
+    return reply.code(500).send({ error: 'internal error' });
+  });
+
   app.register(async (api) => {
     api.addHook('onRequest', async (req, reply) => {
       const h = req.headers.authorization ?? '';
@@ -309,16 +321,6 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     app.get('/', async () => 'Mini App ещё не собрана (npm run build -w miniapp).');
   }
 
-  app.setErrorHandler((err, req, reply) => {
-    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'bad request', issues: err.issues });
-    if (err instanceof TronGridError) {
-      req.log.warn(err.message);
-      const busy = err.status === 429;
-      return reply.code(503).send({ error: busy ? 'Сеть TRON сейчас ограничивает запросы. Повторите через минуту.' : 'Сеть TRON временно недоступна. Повторите позже.' });
-    }
-    req.log.error(err);
-    return reply.code(500).send({ error: 'internal error' });
-  });
 
   // Mini App открывается в iframe Telegram Web, поэтому X-Frame-Options не ставим;
   // поэтому ограничиваемся базовыми заголовками.

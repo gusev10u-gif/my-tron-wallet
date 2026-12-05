@@ -31,3 +31,29 @@ describe('TronClient rate limits', () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 });
+
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApi } from '../src/api.js';
+import { Store } from '../src/db.js';
+import { loadConfig } from '../src/config.js';
+import { signInitData } from '../src/auth.js';
+
+describe('error mapping with Mini App served', () => {
+  it('returns 503 with a clear message, not a raw 429', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'dist-'));
+    writeFileSync(join(dist, 'index.html'), '<!doctype html>');
+    const TOKEN = '123456:TEST_TOKEN_abcdefghijklmnop';
+    const config = loadConfig({ BOT_TOKEN: TOKEN, OWNER_TELEGRAM_ID: '111', PUBLIC_URL: 'https://x.example.com', MINIAPP_DIST: dist });
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', ADDR);
+    const f = vi.fn().mockImplementation(async () => busy());
+    const tron = new TronClient('https://x', undefined, f as unknown as typeof fetch, 0, 1, 0);
+    const app = await buildApi({ config, store, tron });
+    const auth = 'tma ' + signInitData({ auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 111 }) }, TOKEN);
+    const r = await app.inject({ url: '/api/balance', headers: { authorization: auth } });
+    expect(r.statusCode).toBe(503);
+    expect(r.json().error).toMatch(/Сеть TRON/);
+  });
+});
