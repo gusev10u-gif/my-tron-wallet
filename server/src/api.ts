@@ -107,6 +107,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
           from: z.coerce.number().optional(),
           to: z.coerce.number().optional(),
           q: z.string().max(100).optional(),
+          uncommented: z.enum(['1', 'true']).transform(() => true).optional(),
           limit: z.coerce.number().int().min(1).max(500).default(50),
           offset: z.coerce.number().int().min(0).default(0),
         })

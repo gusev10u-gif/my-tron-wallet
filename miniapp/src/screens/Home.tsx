@@ -30,6 +30,10 @@ export function Home() {
     api.balance().then(setBal).catch((e) => setErr(e.message));
     api.transactions({ limit: 5 }).then(setTxs).catch(() => undefined);
   };
+  // Новые платежи без комментария: сразу на экран комментариев.
+  useEffect(() => {
+    api.transactions({ uncommented: 1, limit: 1 }).then((r) => { if (r.length) navigate('comments'); }).catch(() => undefined);
+  }, []);
   useEffect(() => {
     load();
     const t = setInterval(load, 20_000);

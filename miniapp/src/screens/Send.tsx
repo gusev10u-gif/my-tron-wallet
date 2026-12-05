@@ -40,6 +40,22 @@ export function Send() {
   const [busy, setBusy] = useState(false);
   const [newAddrOk, setNewAddrOk] = useState(false);
   const [stages, setStages] = useState<Stage[]>([]);
+  const [note, setNote] = useState('');
+  const [noteSaved, setNoteSaved] = useState(false);
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [noteErr, setNoteErr] = useState('');
+  const saveNote = async () => {
+    setNoteBusy(true);
+    try {
+      for (const s of stages) if (s.txId) await api.updateTx(s.txId, { note: note.trim() });
+      setNoteSaved(true);
+      setNoteErr('');
+    } catch (e) {
+      setNoteErr((e as Error).message);
+    } finally {
+      setNoteBusy(false);
+    }
+  };
   const [copied, setCopied] = useState<'auto' | 'manual' | 'no' | null>(null);
   const keyRef = useRef<{ privateKey: string; address: string } | null>(null);
   const { peers } = useRecentPeers();
@@ -223,7 +239,20 @@ export function Send() {
               <button onClick={async () => setCopied((await copy(tronscanLink(w.state.explorerTx, last.txId!))) ? 'manual' : 'no')}>Скопировать ссылку</button>
             )}
             <p />
-            <button className="secondary" onClick={() => navigate('')}>На главную</button>
+            {!noteSaved ? (
+              <div className="card">
+                <b>Комментарий к платежу</b>
+                <p className="hint" style={{ margin: '4px 0 8px' }}>Обязательно. Сохранится {stages.length > 1 ? 'к обоим переводам' : 'к переводу'}.</p>
+                <textarea rows={2} maxLength={200} style={{ marginBottom: 8 }} placeholder="За что платёж, кому…" value={note} onChange={(e) => setNote(e.target.value)} />
+                {noteErr && <Banner kind="danger">{noteErr}</Banner>}
+                <button disabled={!note.trim() || noteBusy} onClick={saveNote}>Сохранить комментарий</button>
+              </div>
+            ) : (
+              <>
+                <Banner kind="info">Комментарий сохранён.</Banner>
+                <button className="secondary" onClick={() => navigate('')}>На главную</button>
+              </>
+            )}
           </>
         )}
       </div>

@@ -11,6 +11,7 @@ import { Home } from './screens/Home';
 import { Receive } from './screens/Receive';
 import { Send } from './screens/Send';
 import { History } from './screens/History';
+import { Comments } from './screens/Comments';
 
 const AUTO_LOCK_MS = 5 * 60_000;
 
@@ -110,6 +111,6 @@ export function App() {
     lock: () => setLocked(true),
   };
 
-  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'history' ? <History /> : <Home />;
+  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : <Home />;
   return <Ctx.Provider value={ctx}>{screen}</Ctx.Provider>;
 }

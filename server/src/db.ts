@@ -152,9 +152,11 @@ export class Store {
     return true;
   }
 
-  listTx(f: { direction?: Direction; from?: number; to?: number; q?: string; limit?: number; offset?: number } = {}): TxRow[] {
+  listTx(f: { direction?: Direction; from?: number; to?: number; q?: string; uncommented?: boolean; limit?: number; offset?: number } = {}): TxRow[] {
     const where: string[] = [];
     const args: (string | number)[] = [];
+    // Без комментария: не считаем неудавшиеся и подозрительные (спам-переводы для подмены адреса).
+    if (f.uncommented) where.push("(note IS NULL OR trim(note) = '') AND status != 'failed' AND suspicious = 0");
     if (f.direction) { where.push('direction = ?'); args.push(f.direction); }
     if (f.from !== undefined) { where.push('time >= ?'); args.push(f.from); }
     if (f.to !== undefined) { where.push('time < ?'); args.push(f.to); }
