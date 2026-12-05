@@ -22,6 +22,8 @@ export interface Precheck {
   energy: number; feeSun: number; feeLimitSun: number; trxSun: string; usdtRaw: string;
   enoughTrx: boolean; enoughUsdt: boolean; newRecipient: boolean; recipientActivated: boolean; contactName: string | null;
 }
+export interface Peer { id: string; name: string; username: string | null }
+export interface Suggestion { address: string; amount: string | null; messageId: number; date: number; fromMe: boolean; snippet: string; contactName: string | null; sentBefore: boolean }
 export interface Contact { address: string; name: string; created_at: number }
 
 export class ApiError extends Error {
@@ -56,6 +58,11 @@ export const api = {
   addContact: (address: string, name: string) => call('POST', '/contacts', { address, name }),
   refBlock: () => call<RefBlock>('GET', '/ref-block'),
   precheck: (to: string, amountRaw: bigint) => call<Precheck>('GET', `/precheck?to=${to}&amount=${amountRaw}`),
+  tgStatus: () => call<{ connected: boolean }>('GET', '/tg/status'),
+  tgRecent: () => call<Peer[]>('GET', '/tg/recent'),
+  tgSuggest: (id: string) => call<Suggestion[]>('GET', `/tg/suggest/${id}`),
+  tgSendAddress: (id: string) => call<{ ok: true }>('POST', '/tg/send-address', { id }),
+  txStatus: (hash: string) => call<{ status: 'pending' | 'confirmed' | 'failed'; failReason?: string | null; feeSun?: number | null }>('GET', `/tx-status/${hash}`),
   broadcast: (tx: SignedTx) => call<{ txID: string }>('POST', '/broadcast', { tx }),
   /** Файл приходит в чат с ботом: скачивание внутри Telegram WebView ненадёжно. */
   exportToChat: (format: 'csv' | 'xlsx', period: 'month' | 'year' | 'all') =>

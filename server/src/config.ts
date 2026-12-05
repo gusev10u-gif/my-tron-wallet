@@ -31,6 +31,9 @@ const schema = z.object({
   TRX_LOW_THRESHOLD: z.coerce.number().default(15),
   INIT_DATA_MAX_AGE_SEC: z.coerce.number().int().default(86400),
   MINIAPP_DIST: z.string().default('../miniapp/dist'),
+  TG_API_ID: z.coerce.number().int().positive().optional(),
+  TG_API_HASH: z.string().optional(),
+  TG_SESSION_PATH: z.string().default('./data/tg.session'),
 });
 
 export type Config = ReturnType<typeof loadConfig>;

@@ -43,3 +43,34 @@ describe('export to chat', () => {
     expect(sendDocument).toHaveBeenCalledWith(expect.any(Buffer), 'usdt-all.csv', expect.stringContaining('Операций: 0'));
   });
 });
+
+describe('tx-status', () => {
+  it('reports chain status for a pending tx', async () => {
+    const store = new Store(':memory:');
+    const h = 'a'.repeat(64);
+    store.insertTx({ tx_hash: h, time: Date.now(), direction: 'out', counterparty: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', amount_raw: '11000000', fee_sun: null, energy_used: null, status: 'pending', block: null, suspicious: 0 });
+    const getTxInfo = vi.fn(async () => ({ found: true, success: true, feeSun: 6_400_000 }));
+    const app = await buildApi({ config, store, tron: { getTxInfo } as unknown as TronClient });
+    const r = await app.inject({ url: `/api/tx-status/${h}`, headers: { authorization: auth(111) } });
+    expect(r.json()).toMatchObject({ status: 'confirmed', feeSun: 6_400_000 });
+    expect((await app.inject({ url: `/api/tx-status/${'b'.repeat(64)}`, headers: { authorization: auth(111) } })).statusCode).toBe(404);
+  });
+});
+
+describe('telegram routes', () => {
+  it('409 when not connected; uses own address for send', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t');
+    const h = { authorization: auth(111) };
+    const app1 = await buildApi({ config, store, tron: {} as TronClient });
+    expect((await app1.inject({ url: '/api/tg/recent', headers: h })).statusCode).toBe(409);
+    const tg = { configured: true, recent: vi.fn(async () => [{ id: '5', name: 'Алексей', username: null }]), suggestions: vi.fn(async () => []), sendAddress: vi.fn(async () => undefined) };
+    const app = await buildApi({ config, store, tron: {} as TronClient, tg: tg as never });
+    expect((await app.inject({ url: '/api/tg/recent', headers: h })).json()[0].name).toBe('Алексей');
+    await app.inject({ url: '/api/tg/suggest/5', headers: h });
+    expect(tg.suggestions).toHaveBeenCalledWith('5', ['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t']);
+    await app.inject({ method: 'POST', url: '/api/tg/send-address', headers: h, payload: { id: '5', address: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf' } });
+    expect(tg.sendAddress).toHaveBeenCalledWith('5', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', 'nile');
+    expect((await app.inject({ url: '/api/tg/suggest/abc', headers: h })).statusCode).toBe(400);
+  });
+});

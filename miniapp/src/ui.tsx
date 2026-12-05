@@ -6,6 +6,10 @@ export function navigate(path: string) {
   location.hash = '#/' + path.replace(/^\//, '');
 }
 
+export function hashQuery(): URLSearchParams {
+  return new URLSearchParams(location.hash.split('?')[1] ?? '');
+}
+
 export function useRoute(): string {
   const get = () => location.hash.replace(/^#\/?/, '').split('?')[0] ?? '';
   const [r, setR] = useState(get);

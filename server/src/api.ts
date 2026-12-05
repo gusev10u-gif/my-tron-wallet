@@ -10,6 +10,7 @@ import { verifyInitData } from './auth.js';
 import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
+import type { TgService } from './tg/client.js';
 
 export interface ApiDeps {
   config: Config;
@@ -18,6 +19,8 @@ export interface ApiDeps {
   onAddressChanged?: (address: string) => Promise<void>;
   /** Отправить файл владельцу в чат с ботом */
   sendDocument?: (file: Buffer, filename: string, caption: string) => Promise<void>;
+  /** Подключение к аккаунту Telegram владельца (если настроено) */
+  tg?: TgService;
   /** Для webhook-режима бота */
   webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
 }
@@ -192,6 +195,47 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         suspicious: 0,
       });
       return { txID: v.txID };
+    });
+
+    /** Статус транзакции прямо из сети (быстрее, чем ждать наблюдателя). */
+    api.get('/tx-status/:hash', async (req, reply) => {
+      const { hash } = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      const row = store.getTx(hash);
+      if (!row) return reply.code(404).send({ error: 'not found' });
+      if (row.status !== 'pending') return { status: row.status, failReason: row.fail_reason, feeSun: row.fee_sun };
+      const info = await tron.getTxInfo(hash);
+      if (!info.found) return { status: 'pending' };
+      // статус в базе обновит наблюдатель (он же пришлёт уведомление), здесь только отвечаем
+      return { status: info.success ? 'confirmed' : 'failed', failReason: info.failReason ?? null, feeSun: info.feeSun ?? null };
+    });
+
+    // ---- последние собеседники в Telegram ----
+    const needTg = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
+      if (!d.tg || !d.tg.configured) { reply.code(409).send({ error: 'Telegram не подключён' }); return null; }
+      return d.tg;
+    };
+    api.get('/tg/status', async () => ({ connected: !!d.tg?.configured }));
+    api.get('/tg/recent', async (_req, reply) => {
+      const tg = needTg(reply);
+      if (!tg) return;
+      return tg.recent(5);
+    });
+    api.get('/tg/suggest/:id', async (req, reply) => {
+      const tg = needTg(reply);
+      if (!tg) return;
+      const { id } = z.object({ id: z.string().regex(/^\d{1,20}$/) }).parse(req.params);
+      const own = store.walletAddress;
+      const list = await tg.suggestions(id, own ? [own] : []);
+      return list.map((s) => ({ ...s, contactName: store.contactName(s.address), sentBefore: store.hasSentTo(s.address) }));
+    });
+    api.post('/tg/send-address', async (req, reply) => {
+      const tg = needTg(reply);
+      if (!tg) return;
+      const { id } = z.object({ id: z.string().regex(/^\d{1,20}$/) }).parse(req.body);
+      const own = store.walletAddress;
+      if (!own) return reply.code(409).send({ error: 'Адрес не задан' });
+      await tg.sendAddress(id, own, config.network);
+      return { ok: true };
     });
 
     api.get('/export', async (req, reply) => {
