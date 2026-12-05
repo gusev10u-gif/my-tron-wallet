@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Peer } from '../lib/api';
 
-const COLORS = ['#dbeafe', '#d1fae5', '#ede9fe', '#fde68a', '#fce7f3'];
+const COLORS = ['#e17076', '#7bc862', '#a695e7', '#ee7aae', '#6ec9cb'];
 
 /** Ряд из 5 последних собеседников в Telegram. Пустой, если Telegram не подключён. */
 export function useRecentPeers() {

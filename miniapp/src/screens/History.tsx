@@ -10,8 +10,9 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
 export function TxItem({ t, onOpen }: { t: Tx; onOpen?: (t: Tx) => void }) {
   const d = new Date(t.time);
   return (
-    <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default' }}>
-      <div>
+    <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default', alignItems: 'center' }}>
+      <span className="txicon">{t.direction === 'in' ? '↓' : '↑'}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
         <div>{t.contactName ?? t.label ?? short(t.counterparty)}{t.status === 'pending' ? ' ⏳' : t.status === 'failed' ? ' ❌' : ''}</div>
         <div className="hint">
           {d.toLocaleDateString('ru-RU')} {d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}

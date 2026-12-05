@@ -34,6 +34,10 @@ export interface WebApp {
   openLink(url: string): void;
   openTelegramLink(url: string): void;
   disableVerticalSwipes?: () => void;
+  setBackgroundColor?: (c: string) => void;
+  setHeaderColor?: (c: string) => void;
+  onEvent?: (e: string, cb: () => void) => void;
+  offEvent?: (e: string, cb: () => void) => void;
   enableClosingConfirmation?: () => void;
   HapticFeedback?: { notificationOccurred(t: 'error' | 'success' | 'warning'): void };
   SecureStorage?: SecureStorageApi;
