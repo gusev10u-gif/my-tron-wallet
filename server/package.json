@@ -6,6 +6,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "tg-login": "node dist/tg-login.js",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
@@ -15,6 +16,7 @@
     "fastify": "^5.12.8",
     "grammy": "^1.48.0",
     "qrcode": "^1.5.4",
+    "telegram": "^2.26.22",
     "tronweb": "^6.5.2",
     "zod": "^4.6.7"
   },

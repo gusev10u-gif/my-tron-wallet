@@ -7,6 +7,7 @@ import { createBot, BOT_COMMANDS } from './bot.js';
 import { Watcher } from './watcher.js';
 import { buildApi } from './api.js';
 import type { Notifier } from './notify.js';
+import { TgService } from './tg/client.js';
 
 function loadDotEnv() {
   for (const p of ['.env', '../.env']) {
@@ -37,12 +38,21 @@ async function main() {
   const { bot, notify: botNotify } = createBot({ config, store, tron, onAddressChanged });
   notify = botNotify;
 
+  const tg =
+    config.TG_API_ID && config.TG_API_HASH
+      ? new TgService(
+          { apiId: config.TG_API_ID, apiHash: config.TG_API_HASH, sessionPath: config.TG_SESSION_PATH },
+          [config.BOT_TOKEN.split(':')[0]!],
+        )
+      : undefined;
+
   const webhookPath = '/telegram/webhook';
   const app = await buildApi({
     config,
     store,
     tron,
     onAddressChanged,
+    tg,
     sendDocument: async (file, filename, caption) => {
       await bot.api.sendDocument(config.OWNER_TELEGRAM_ID, new InputFile(file, filename), { caption });
     },
@@ -74,6 +84,7 @@ async function main() {
 
   const shutdown = async () => {
     watcher.stop();
+    await tg?.close();
     await bot.stop().catch(() => undefined);
     await app.close();
     process.exit(0);

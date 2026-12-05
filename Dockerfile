@@ -18,6 +18,6 @@ COPY --from=build /app/miniapp/dist miniapp/dist
 WORKDIR /app/server
 RUN mkdir -p /data && chown node:node /data
 USER node
-ENV DB_PATH=/data/wallet.db
+ENV DB_PATH=/data/wallet.db TG_SESSION_PATH=/data/tg.session
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
