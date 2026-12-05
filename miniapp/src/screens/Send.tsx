@@ -291,9 +291,9 @@ export function Send() {
         {notice && notice !== 'sent' && <Banner kind="warn">Не удалось написать в Telegram: {notice}</Banner>}
         {awaitOk && !failed && (
           <>
-            <Banner kind="info">Тест {fmt(stages[0]!.amountRaw)} USDT подтверждён в сети. Остаток уйдёт, только когда вы нажмёте кнопку: дождитесь, пока получатель скажет, что тест пришёл.</Banner>
+            <Banner kind="info">Тест {fmt(stages[0]!.amountRaw)} USDT подтверждён в сети. Когда получатель скажет, что тест пришёл, нажмите кнопку ниже.</Banner>
             {err && <Banner kind="danger">{err}</Banner>}
-            <button disabled={!pc} onClick={continueRest}>Получатель подтвердил: отправить {fmt(stages[stages.length - 1]!.amountRaw)} USDT</button>
+            <button disabled={!pc} onClick={continueRest}>Отправить остаток {fmt(stages[stages.length - 1]!.amountRaw)} USDT</button>
             <button className="link" onClick={cancelRest}>Не отправлять остаток</button>
           </>
         )}
@@ -416,7 +416,7 @@ export function Send() {
       </div>
       {balanceRaw !== null && <p className="hint">Доступно: {fmt(balanceRaw)} USDT</p>}
       {amount && amountRaw === null && <p className="err">Неверная сумма (не больше 6 знаков после точки)</p>}
-      {plan.length === 2 && <p className="hint">Сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, после подтверждения — остаток {fmt(plan[1]!.amountRaw)} USDT.</p>}
+      {plan.length === 2 && <p className="hint">Сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, остаток {fmt(plan[1]!.amountRaw)} USDT — только когда вы подтвердите кнопкой. </p>}
       {err && <Banner kind="danger">{err}</Banner>}
       <p />
       <button disabled={!toValid || !amountRaw || busy} onClick={review}>{busy ? 'Проверяю…' : 'Дальше'}</button>

@@ -65,14 +65,17 @@ export function Home() {
     <div>
       <div className="hero">
         <div className="topbar" style={{ alignSelf: 'stretch' }}>
-          <button className="iconbtn" aria-label={theme === 'dark' ? 'Дневная тема' : 'Ночная тема'} onClick={toggleTheme}>{theme === 'dark' ? '☀️' : '🌙'}</button>
-          <button className="addr-pill" onClick={async () => { if (address && (await copy(address))) alertMsg('Адрес скопирован'); }}>{address ? `${address.slice(0, 4)}…${address.slice(-5)}` : '—'} ⧉</button>
-          {w.canSign ? <button className="iconbtn" aria-label="Заблокировать" onClick={w.lock}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d={ICONS.lock} /></svg></button> : <span style={{ width: 36 }} />}
+          <h1 style={{ fontSize: 18 }}>Кошелёк</h1>
+          <div className="row" style={{ flex: 'none', gap: 8 }}>
+            <button className="addr-pill" onClick={async () => { if (address && (await copy(address))) alertMsg('Адрес скопирован'); }}>{address ? `${address.slice(0, 4)}…${address.slice(-5)}` : '—'}</button>
+            <button className="iconbtn" aria-label={theme === 'dark' ? 'Дневная тема' : 'Ночная тема'} onClick={toggleTheme}>{theme === 'dark' ? '☀️' : '🌙'}</button>
+            {w.canSign && <button className="iconbtn" aria-label="Заблокировать" onClick={w.lock}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d={ICONS.lock} /></svg></button>}
+          </div>
         </div>
         {w.state.network === 'nile' && <span className="pill" style={{ marginTop: 10 }}>ТЕСТ · NILE</span>}
         <span className="label">Баланс</span>
         <div className="amount">{bal ? <>{fmt(bal.usdtRaw).split('.')[0]}<span className="frac">.{fmt(bal.usdtRaw).split('.')[1] ?? '00'}</span></> : '—'}</div>
-        <span className="sub">USDT · TRC20{bal ? ` · ${fmt(bal.trxSun, 0)} TRX на комиссии (≈${bal.transfersLeft} перев.)` : ''}</span>
+        <span className="sub">USDT в сети TRON{bal ? ` · ${fmt(bal.trxSun, 0)} TRX на комиссии` : ''}</span>
         <div className="actions">
           <button disabled={!w.canSign} onClick={() => navigate('send')}><span className="circle"><Icon d={ICONS.send} /></span>Отправить</button>
           <button onClick={() => navigate('receive')}><span className="circle"><Icon d={ICONS.receive} /></span>Получить</button>
