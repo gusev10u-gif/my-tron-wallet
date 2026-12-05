@@ -99,10 +99,10 @@ export class TgService {
     return extractPaymentSuggestions(list, exclude);
   }
 
-  async sendAddress(id: string, address: string, network: string): Promise<void> {
+  // Only the bare address, so the recipient can copy it with one tap.
+  async sendAddress(id: string, address: string, _network: string): Promise<void> {
     const c = await this.getClient();
-    const net = network === 'nile' ? ' (тестовая сеть Nile)' : '';
-    await c.sendMessage(this.peer(id), { message: `Мой адрес USDT, сеть TRON (TRC20)${net}:\n${address}` });
+    await c.sendMessage(this.peer(id), { message: address });
   }
 
   async close() {
