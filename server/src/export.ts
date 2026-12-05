@@ -79,7 +79,7 @@ export async function toXlsx(txs: TxRow[], explorerTx: string, contactName: (a: 
 }
 
 export function periodRange(period: 'month' | 'year' | 'all', now = new Date()): { from?: number; to?: number; label: string } {
-  if (period === 'all') return { label: 'всё время' };
+  if (period === 'all') return { label: 'all' };
   if (period === 'month') {
     const from = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
     return { from, label: now.toISOString().slice(0, 7) };

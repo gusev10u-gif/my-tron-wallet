@@ -1,0 +1,115 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, type State } from './lib/api';
+import { getKeyStore, loadSeedBlob, type KeyStore } from './lib/storage';
+import type { EncryptedBlob } from './lib/crypto';
+import { insideTelegram, tg } from './lib/telegram';
+import { Ctx, type WalletCtx } from './wallet-context';
+import { unlockWithPin } from './pin';
+import { Banner, PinPad, useRoute } from './ui';
+import { Onboarding } from './screens/Onboarding';
+import { Home } from './screens/Home';
+import { Receive } from './screens/Receive';
+import { Send } from './screens/Send';
+import { History } from './screens/History';
+
+const AUTO_LOCK_MS = 5 * 60_000;
+
+export function App() {
+  const [state, setState] = useState<State | null>(null);
+  const [store, setStore] = useState<KeyStore | null | undefined>(undefined);
+  const [blob, setBlob] = useState<EncryptedBlob | null>(null);
+  const [error, setError] = useState('');
+  const [locked, setLocked] = useState(true);
+  const [pinErr, setPinErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const lastActivity = useRef(Date.now());
+  const route = useRoute();
+
+  const reload = useCallback(async () => {
+    try {
+      const [s, ks] = await Promise.all([api.state(), getKeyStore()]);
+      setState(s);
+      setStore(ks);
+      setBlob(ks ? await loadSeedBlob(ks) : null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    tg?.ready();
+    tg?.expand();
+    tg?.disableVerticalSwipes?.();
+    void reload();
+  }, [reload]);
+
+  // автоблокировка после 5 минут бездействия
+  useEffect(() => {
+    const touch = () => { lastActivity.current = Date.now(); };
+    window.addEventListener('pointerdown', touch);
+    window.addEventListener('keydown', touch);
+    const t = setInterval(() => { if (Date.now() - lastActivity.current > AUTO_LOCK_MS) setLocked(true); }, 10_000);
+    return () => { clearInterval(t); window.removeEventListener('pointerdown', touch); window.removeEventListener('keydown', touch); };
+  }, []);
+
+  if (!insideTelegram() && !import.meta.env.DEV) {
+    return <div className="status"><div className="icon">🔒</div><p>Откройте кошелёк из Telegram-бота.</p></div>;
+  }
+  if (error) return <div><Banner kind="danger">Не удалось подключиться к серверу: {error}</Banner><button onClick={() => { setError(''); void reload(); }}>Повторить</button></div>;
+  if (!state || store === undefined) return <div className="status"><p className="hint">Загрузка…</p></div>;
+
+  // Нет ключа на этом устройстве, но есть защищённое хранилище — создаём кошелёк.
+  if (store && !blob) {
+    return <Onboarding store={store} network={state.network} serverAddress={state.address} onDone={async () => { await reload(); setLocked(false); location.hash = '#/'; }} />;
+  }
+
+  const unlock: WalletCtx['unlock'] = async (pin) => {
+    if (!blob) throw new Error('Ключа на этом устройстве нет');
+    const acc = await unlockWithPin(blob, pin);
+    lastActivity.current = Date.now();
+    return acc;
+  };
+
+  // Есть ключ — сначала PIN.
+  if (blob && locked) {
+    return (
+      <PinPad
+        title="Введите PIN"
+        error={pinErr}
+        busy={busy}
+        onDone={async (pin) => {
+          setBusy(true);
+          try {
+            const acc = await unlock(pin);
+            if (localStorage.getItem('address') !== acc.address) localStorage.setItem('address', acc.address);
+            setPinErr('');
+            setLocked(false);
+          } catch (e) {
+            setPinErr((e as Error).message);
+            tg?.HapticFeedback?.notificationOccurred('error');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+    );
+  }
+
+  if (!blob && !state.address) {
+    return <div><h1>Кошелёк</h1><Banner kind="warn">На этом устройстве нет защищённого хранилища, а адрес ещё не создан. Откройте кошелёк в Telegram на телефоне (iPhone или Android).</Banner></div>;
+  }
+
+  const ctx: WalletCtx = {
+    state,
+    store,
+    blob,
+    localAddress: blob ? localStorage.getItem('address') : null,
+    canSign: !!store && !!blob,
+    unlock,
+    reload,
+    lock: () => setLocked(true),
+  };
+
+  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'history' ? <History /> : <Home />;
+  return <Ctx.Provider value={ctx}>{screen}</Ctx.Provider>;
+}

@@ -16,6 +16,8 @@ export interface ApiDeps {
   store: Store;
   tron: TronClient;
   onAddressChanged?: (address: string) => Promise<void>;
+  /** Отправить файл владельцу в чат с ботом */
+  sendDocument?: (file: Buffer, filename: string, caption: string) => Promise<void>;
   /** Для webhook-режима бота */
   webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
 }
@@ -202,6 +204,18 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       return reply
         .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         .send(await toXlsx(txs, config.explorerTx, name));
+    });
+
+    /** Выгрузка в чат с ботом: скачивание файлов внутри Telegram WebView ненадёжно. */
+    api.post('/export/send', async (req, reply) => {
+      const b = z.object({ format: z.enum(['csv', 'xlsx']), period: z.enum(['month', 'year', 'all']) }).parse(req.body);
+      if (!d.sendDocument) return reply.code(501).send({ error: 'not available' });
+      const r = periodRange(b.period);
+      const txs = store.listTx({ from: r.from, to: r.to, limit: 1_000_000 });
+      const name = (x: string) => store.contactName(x);
+      const file = b.format === 'csv' ? Buffer.from(toCsv(txs, config.explorerTx, name), 'utf8') : await toXlsx(txs, config.explorerTx, name);
+      await d.sendDocument(file, `usdt-${r.label}.${b.format}`, `Операций: ${txs.length} (${r.label})`);
+      return { ok: true };
     });
   }, { prefix: '/api' });
 

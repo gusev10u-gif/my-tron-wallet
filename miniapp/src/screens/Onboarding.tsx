@@ -1,0 +1,122 @@
+import { useMemo, useState } from 'react';
+import { newMnemonic, pickCheckPositions, deriveAccount } from '../lib/wallet';
+import { encryptSecret } from '../lib/crypto';
+import { saveSeedBlob, type KeyStore } from '../lib/storage';
+import { api, ApiError } from '../lib/api';
+import { Banner, PinPad, confirmMsg, Addr } from '../ui';
+import { haptic } from '../lib/telegram';
+
+type Step = 'intro' | 'show' | 'check' | 'pin1' | 'pin2' | 'saving' | 'done';
+
+export function Onboarding({ store, network, serverAddress, onDone }: { store: KeyStore; network: string; serverAddress: string | null; onDone: () => void }) {
+  const [step, setStep] = useState<Step>('intro');
+  const [words, setWords] = useState<12 | 24>(12);
+  const [mnemonic, setMnemonic] = useState('');
+  const [pin1, setPin1] = useState('');
+  const [err, setErr] = useState('');
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const list = mnemonic.split(' ');
+  const positions = useMemo(() => (mnemonic ? pickCheckPositions(list.length) : []), [mnemonic]);
+  const address = useMemo(() => (mnemonic ? deriveAccount(mnemonic).address : ''), [mnemonic]);
+
+  if (step === 'intro')
+    return (
+      <div>
+        <h1>Новый кошелёк</h1>
+        {network === 'nile' && <Banner kind="info">🧪 Тестовая сеть Nile — монеты ненастоящие.</Banner>}
+        <p>Сейчас на этом телефоне будет создана сид-фраза — единственный ключ к деньгам.</p>
+        <div className="card">
+          <p>• Запишите её на бумаге и храните отдельно от телефона.</p>
+          <p>• Никому не показывайте и не отправляйте — ни в чат, ни боту, ни «поддержке».</p>
+          <p>• Потеряете и телефон, и фразу — деньги не вернуть.</p>
+        </div>
+        {serverAddress && <Banner kind="warn">Сервер уже наблюдает за адресом <Addr a={serverAddress} />. Новый кошелёк заменит его.</Banner>}
+        <div className="tabs">
+          <button className={words === 12 ? 'on' : ''} onClick={() => setWords(12)}>12 слов</button>
+          <button className={words === 24 ? 'on' : ''} onClick={() => setWords(24)}>24 слова</button>
+        </div>
+        <button onClick={() => { setMnemonic(newMnemonic(words)); setStep('show'); }}>Создать сид-фразу</button>
+      </div>
+    );
+
+  if (step === 'show')
+    return (
+      <div>
+        <h1>Запишите сид-фразу</h1>
+        <p className="hint">Запишите слова по порядку. Скриншот делать не стоит: он попадёт в облако.</p>
+        <div className="card seed">{list.map((w, i) => <div key={i}><span>{i + 1}</span>{w}</div>)}</div>
+        <p className="hint">Адрес этого кошелька: <Addr a={address} /></p>
+        <button onClick={() => setStep('check')}>Я записал(а)</button>
+      </div>
+    );
+
+  if (step === 'check') {
+    const ok = positions.every((p) => (answers[p] ?? '').trim().toLowerCase() === list[p - 1]);
+    return (
+      <div>
+        <h1>Проверка</h1>
+        <p className="hint">Введите слова с указанными номерами.</p>
+        {positions.map((p) => (
+          <div key={p}>
+            <label>Слово №{p}</label>
+            <input autoCapitalize="off" autoCorrect="off" spellCheck={false} value={answers[p] ?? ''} onChange={(e) => setAnswers({ ...answers, [p]: e.target.value })} />
+          </div>
+        ))}
+        <p />
+        <button disabled={!ok} onClick={() => setStep('pin1')}>Дальше</button>
+        <button className="link" onClick={() => setStep('show')}>Показать фразу ещё раз</button>
+      </div>
+    );
+  }
+
+  if (step === 'pin1')
+    return <PinPad key="pin1" title="Придумайте PIN" hint="6 цифр. Им шифруется сид-фраза на этом телефоне." onDone={(p) => { setPin1(p); setErr(''); setStep('pin2'); }} />;
+
+  if (step === 'pin2')
+    return (
+      <PinPad
+        key="pin2"
+        title="Повторите PIN"
+        error={err}
+        onDone={async (p) => {
+          if (p !== pin1) {
+            haptic('error');
+            setErr('PIN не совпал, придумайте заново');
+            setStep('pin1');
+            return;
+          }
+          setStep('saving');
+          try {
+            const blob = await encryptSecret(mnemonic, p);
+            await saveSeedBlob(store, blob);
+            localStorage.setItem('address', address);
+            try {
+              await api.setWallet(address);
+            } catch (e) {
+              if (e instanceof ApiError && e.status === 409) {
+                const yes = await confirmMsg('На сервере сохранён другой адрес. Заменить его новым? История старого останется.');
+                if (yes) await api.setWallet(address, true);
+              } else throw e;
+            }
+            setMnemonic('');
+            haptic('success');
+            setStep('done');
+          } catch (e) {
+            setErr(`Не удалось сохранить: ${(e as Error).message}`);
+            setStep('pin1');
+          }
+        }}
+      />
+    );
+
+  if (step === 'saving') return <div className="status"><div className="icon">🔐</div><p>Шифрую и сохраняю…</p></div>;
+
+  return (
+    <div className="status">
+      <div className="icon">✅</div>
+      <h1>Кошелёк создан</h1>
+      <p className="hint">Ключ зашифрован и лежит в защищённом хранилище телефона. На сервер ушёл только адрес.</p>
+      <button onClick={onDone}>Открыть кошелёк</button>
+    </div>
+  );
+}
