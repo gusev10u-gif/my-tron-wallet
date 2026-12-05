@@ -38,9 +38,12 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 -apple-system, 'SF Pro Text', Inter, system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
-#root { max-width: 520px; margin: 0 auto; padding: 16px 16px 32px; min-height: 100vh; display: flex; flex-direction: column; gap: 14px; }
-#root > div { display: flex; flex-direction: column; gap: 12px; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 -apple-system, 'SF Pro Text', Inter, system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+/* Как приложение: страница зафиксирована, прокручивается только содержимое экрана */
+#root { max-width: 520px; margin: 0 auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+#root > div { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; }
+#root > div::-webkit-scrollbar { display: none; }
+#root > div > * { flex-shrink: 0; }
 h1 { font-size: 22px; font-weight: 700; margin: 0; }
 h2 { font-size: 13px; font-weight: 500; margin: 0; color: var(--hint); text-transform: uppercase; letter-spacing: .4px; }
 p { margin: 0; }
@@ -83,11 +86,18 @@ label.check input { width: 20px; height: 20px; }
 .txicon { width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-weight: 700; flex: none; }
 
 /* PIN */
-.pin { display: flex; justify-content: center; gap: 14px; margin: 18px 0; }
-.pin i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--hint); }
-.pin i.on { background: var(--accent); border-color: var(--accent); }
-.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.keypad button { background: none; color: var(--text); font-size: 34px; font-weight: 300; min-height: 72px; }
+.pinscreen { flex: 1; min-height: 100%; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+#root > div > .pinscreen { min-height: 0; }
+.pinhead { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+.pinlock { width: 56px; height: 56px; border-radius: 50%; border: 1.5px solid var(--line2); display: flex; align-items: center; justify-content: center; color: var(--text); margin-bottom: 6px; }
+.pintitle { font-size: 24px; font-weight: 300; letter-spacing: -.5px; }
+.pin { display: flex; justify-content: center; gap: 16px; margin: 16px 0 4px; }
+.pin i { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--line2); transition: background .1s; }
+.pin i.on { background: var(--text); border-color: var(--text); }
+.pinmsg { font-size: 14px; min-height: 20px; text-align: center; }
+.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 18px; }
+.keypad button { background: none; color: var(--text); font-size: 32px; font-weight: 300; min-height: 72px; border-radius: 999px; }
+.keypad button:active { background: var(--surface2); }
 
 /* сид-фраза */
 .seed { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
@@ -104,7 +114,8 @@ label.check input { width: 20px; height: 20px; }
 .tabs button { min-height: 38px; padding: 8px; font-size: 14px; background: none; border: 1px solid var(--line2); color: var(--text); font-weight: 500; border-radius: 999px; }
 .tabs button.on { background: var(--text); border-color: var(--text); color: var(--bg); }
 .qr { display: block; margin: 0 auto; width: 232px; height: 232px; border-radius: 20px; background: #fff; padding: 12px; }
-.top { display: flex; align-items: center; gap: 8px; }
+.top { display: grid; grid-template-columns: 72px 1fr 72px; align-items: center; min-height: 44px; }
+.top h1 { margin: 0; text-align: center; font-size: 17px; font-weight: 600; }
 .top button { width: auto; }
 .status { text-align: center; padding: 30px 0; align-items: center; }
 .status .icon { font-size: 54px; }
