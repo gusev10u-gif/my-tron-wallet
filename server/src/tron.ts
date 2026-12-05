@@ -222,7 +222,17 @@ export class TronClient {
     return r.energy_used ?? 0;
   }
 
+  private energyPrice: { at: number; v: number } | null = null;
+
+  /** Цена энергии меняется редко (решением сети): держим 10 минут. */
   async getEnergyPriceSun(): Promise<number> {
+    if (this.energyPrice && Date.now() - this.energyPrice.at < 600_000) return this.energyPrice.v;
+    const v = await this.fetchEnergyPrice();
+    this.energyPrice = { at: Date.now(), v };
+    return v;
+  }
+
+  private async fetchEnergyPrice(): Promise<number> {
     const r = await this.req<{ chainParameter: Array<{ key: string; value?: number }> }>('/wallet/getchainparameters');
     return r.chainParameter.find((p) => p.key === 'getEnergyFee')?.value ?? 100;
   }

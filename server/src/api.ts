@@ -147,13 +147,12 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const q = z.object({ to: z.string(), amount: z.string().regex(/^\d+$/) }).parse(req.query);
       if (!isTronAddress(q.to)) return reply.code(400).send({ error: 'Неверный адрес получателя' });
       if (q.to === a) return reply.code(400).send({ error: 'Это ваш собственный адрес' });
-      const [energy, price, res, acc, recipient] = await Promise.all([
-        tron.estimateTransferEnergy(a, q.to, BigInt(q.amount), config.usdtContract),
-        tron.getEnergyPriceSun(),
-        tron.getResources(a),
-        tron.getAccount(a, config.usdtContract),
-        tron.getAccount(q.to, config.usdtContract),
-      ]);
+      // По очереди, а не разом: без ключа TronGrid пачка одновременных запросов упирается в лимит.
+      const energy = await tron.estimateTransferEnergy(a, q.to, BigInt(q.amount), config.usdtContract);
+      const price = await tron.getEnergyPriceSun();
+      const res = await tron.getResources(a);
+      const acc = await tron.getAccount(a, config.usdtContract);
+      const recipient = await tron.getAccount(q.to, config.usdtContract);
       const energyToBurn = Math.max(0, energy - res.energy);
       const bandwidthSun = res.bandwidth >= 345 ? 0 : 345 * 1000;
       const feeSun = energyToBurn * price + bandwidthSun;
