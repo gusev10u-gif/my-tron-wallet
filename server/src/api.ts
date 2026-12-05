@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Store, TxRow } from './db.js';
-import { isTronAddress, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
+import { isTronAddress, TronGridError, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
 import { verifyInitData } from './auth.js';
 import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
@@ -273,6 +273,11 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof z.ZodError) return reply.code(400).send({ error: 'bad request', issues: err.issues });
+    if (err instanceof TronGridError) {
+      req.log.warn(err.message);
+      const busy = err.status === 429;
+      return reply.code(503).send({ error: busy ? 'Сеть TRON сейчас ограничивает запросы. Повторите через минуту.' : 'Сеть TRON временно недоступна. Повторите позже.' });
+    }
     req.log.error(err);
     return reply.code(500).send({ error: 'internal error' });
   });
