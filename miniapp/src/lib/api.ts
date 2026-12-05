@@ -1,0 +1,63 @@
+import { tg } from './telegram';
+import type { RefBlock, SignedTx } from './wallet';
+
+export interface State {
+  network: 'nile' | 'mainnet';
+  usdtContract: string;
+  explorerTx: string;
+  address: string | null;
+  trxLowThreshold: number;
+  transferLimitUsdt: number;
+}
+export interface Balance {
+  usdtRaw: string; trxSun: string; activated: boolean; energyPriceSun: number; typicalFeeSun: number; transfersLeft: number;
+}
+export interface Tx {
+  hash: string; time: number; direction: 'in' | 'out'; counterparty: string; contactName: string | null;
+  amount: string; amountRaw: string; feeSun: number | null; energyUsed: number | null;
+  status: 'pending' | 'confirmed' | 'failed'; block: number | null;
+  label: string | null; category: string | null; note: string | null; suspicious: boolean; failReason: string | null;
+}
+export interface Precheck {
+  energy: number; feeSun: number; feeLimitSun: number; trxSun: string; usdtRaw: string;
+  enoughTrx: boolean; enoughUsdt: boolean; newRecipient: boolean; recipientActivated: boolean; contactName: string | null;
+}
+export interface Contact { address: string; name: string; created_at: number }
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public body?: unknown) { super(message); }
+}
+
+const initData = () => tg?.initData || (import.meta.env.DEV ? (import.meta.env.VITE_DEV_INIT_DATA as string | undefined) ?? '' : '');
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`./api${path}`, {
+    method,
+    headers: { authorization: `tma ${initData()}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const json = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new ApiError(res.status, json.error ?? `HTTP ${res.status}`, json);
+  return json as T;
+}
+
+export const api = {
+  state: () => call<State>('GET', '/state'),
+  setWallet: (address: string, replace = false) => call<{ address: string }>('POST', '/wallet', { address, replace }),
+  balance: () => call<Balance>('GET', '/balance'),
+  transactions: (q: Record<string, string | number | undefined> = {}) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
+    return call<Tx[]>('GET', `/transactions?${p}`);
+  },
+  updateTx: (hash: string, b: { label?: string | null; category?: string | null; note?: string | null }) =>
+    call<Tx>('PATCH', `/transactions/${hash}`, b),
+  contacts: () => call<Contact[]>('GET', '/contacts'),
+  addContact: (address: string, name: string) => call('POST', '/contacts', { address, name }),
+  refBlock: () => call<RefBlock>('GET', '/ref-block'),
+  precheck: (to: string, amountRaw: bigint) => call<Precheck>('GET', `/precheck?to=${to}&amount=${amountRaw}`),
+  broadcast: (tx: SignedTx) => call<{ txID: string }>('POST', '/broadcast', { tx }),
+  /** Файл приходит в чат с ботом: скачивание внутри Telegram WebView ненадёжно. */
+  exportToChat: (format: 'csv' | 'xlsx', period: 'month' | 'year' | 'all') =>
+    call<{ ok: true }>('POST', '/export/send', { format, period }),
+};

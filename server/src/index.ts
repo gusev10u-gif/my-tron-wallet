@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { webhookCallback } from 'grammy';
+import { InputFile, webhookCallback } from 'grammy';
 import { loadConfig } from './config.js';
 import { Store } from './db.js';
 import { TronClient } from './tron.js';
@@ -43,6 +43,9 @@ async function main() {
     store,
     tron,
     onAddressChanged,
+    sendDocument: async (file, filename, caption) => {
+      await bot.api.sendDocument(config.OWNER_TELEGRAM_ID, new InputFile(file, filename), { caption });
+    },
     webhook:
       config.BOT_MODE === 'webhook'
         ? { path: webhookPath, handler: webhookCallback(bot, 'fastify', { secretToken: config.WEBHOOK_SECRET }) as never }

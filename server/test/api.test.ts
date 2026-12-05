@@ -32,3 +32,14 @@ describe('api', () => {
     expect(broadcast).not.toHaveBeenCalled();
   });
 });
+
+describe('export to chat', () => {
+  it('sends a CSV via the bot', async () => {
+    const store = new Store(':memory:');
+    const sendDocument = vi.fn(async () => undefined);
+    const app = await buildApi({ config, store, tron: {} as TronClient, sendDocument });
+    const r = await app.inject({ method: 'POST', url: '/api/export/send', headers: { authorization: auth(111) }, payload: { format: 'csv', period: 'all' } });
+    expect(r.statusCode).toBe(200);
+    expect(sendDocument).toHaveBeenCalledWith(expect.any(Buffer), 'usdt-all.csv', expect.stringContaining('Операций: 0'));
+  });
+});

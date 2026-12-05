@@ -4,14 +4,16 @@
   "version": "0.1.0",
   "description": "Личный USDT TRC20 кошелёк: Telegram-бот + Mini App",
   "workspaces": [
-    "server"
+    "server",
+    "miniapp"
   ],
   "scripts": {
-    "build": "npm run build -w server",
-    "test": "npm test -w server",
-    "typecheck": "npm run typecheck -w server",
+    "build": "npm run build -w miniapp && npm run build -w server",
+    "test": "npm test -w server && npm test -w miniapp",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w miniapp",
     "dev": "npm run dev -w server",
-    "start": "npm start -w server"
+    "start": "npm start -w server",
+    "dev:miniapp": "npm run dev -w miniapp"
   },
   "engines": {
     "node": ">=22.13"
