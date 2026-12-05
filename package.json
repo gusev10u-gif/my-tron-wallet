@@ -1,0 +1,19 @@
+{
+  "name": "tron-usdt-wallet",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Личный USDT TRC20 кошелёк: Telegram-бот + Mini App",
+  "workspaces": [
+    "server"
+  ],
+  "scripts": {
+    "build": "npm run build -w server",
+    "test": "npm test -w server",
+    "typecheck": "npm run typecheck -w server",
+    "dev": "npm run dev -w server",
+    "start": "npm start -w server"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
