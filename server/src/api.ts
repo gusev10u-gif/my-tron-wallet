@@ -1,0 +1,230 @@
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import fastifyStatic from '@fastify/static';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import type { Config } from './config.js';
+import type { Store, TxRow } from './db.js';
+import { isTronAddress, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
+import { verifyInitData } from './auth.js';
+import { getBalanceView } from './balance.js';
+import { formatUsdt } from './money.js';
+import { periodRange, toCsv, toXlsx } from './export.js';
+
+export interface ApiDeps {
+  config: Config;
+  store: Store;
+  tron: TronClient;
+  onAddressChanged?: (address: string) => Promise<void>;
+  /** Для webhook-режима бота */
+  webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
+}
+
+function txView(t: TxRow, contactName: string | null) {
+  return {
+    hash: t.tx_hash,
+    time: t.time,
+    direction: t.direction,
+    counterparty: t.counterparty,
+    contactName,
+    amount: formatUsdt(t.amount_raw),
+    amountRaw: t.amount_raw,
+    feeSun: t.fee_sun,
+    energyUsed: t.energy_used,
+    status: t.status,
+    block: t.block,
+    label: t.label,
+    category: t.category,
+    note: t.note,
+    suspicious: !!t.suspicious,
+    failReason: t.fail_reason,
+  };
+}
+
+export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
+  const { config, store, tron } = d;
+  const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization'] }, bodyLimit: 64 * 1024 });
+
+  app.get('/healthz', async () => ({ ok: true }));
+
+  if (d.webhook) app.post(d.webhook.path, d.webhook.handler as never);
+
+  // ---- API для Mini App: только владелец, проверка initData на каждом запросе ----
+  app.register(async (api) => {
+    api.addHook('onRequest', async (req, reply) => {
+      const h = req.headers.authorization ?? '';
+      const initData = h.startsWith('tma ') ? h.slice(4) : '';
+      try {
+        const user = verifyInitData(initData, config.BOT_TOKEN, config.INIT_DATA_MAX_AGE_SEC);
+        if (user.id !== config.OWNER_TELEGRAM_ID) throw new Error('not owner');
+      } catch {
+        return reply.code(401).send({ error: 'unauthorized' });
+      }
+    });
+
+    api.get('/state', async () => ({
+      network: config.network,
+      usdtContract: config.usdtContract,
+      explorerTx: config.explorerTx,
+      address: store.walletAddress,
+      trxLowThreshold: config.TRX_LOW_THRESHOLD,
+      transferLimitUsdt: Number(store.getSetting('transfer_limit_usdt') ?? 1000),
+    }));
+
+    api.post('/wallet', async (req, reply) => {
+      const body = z.object({ address: z.string(), replace: z.boolean().optional() }).parse(req.body);
+      if (!isTronAddress(body.address)) return reply.code(400).send({ error: 'Неверный адрес' });
+      const cur = store.walletAddress;
+      if (cur && cur !== body.address && !body.replace) {
+        return reply.code(409).send({ error: 'Уже задан другой адрес', current: cur });
+      }
+      store.setSetting('wallet_address', body.address);
+      d.onAddressChanged?.(body.address).catch((e) => req.log.error(e));
+      return { address: body.address };
+    });
+
+    const needAddr = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }) => {
+      const a = store.walletAddress;
+      if (!a) reply.code(409).send({ error: 'Адрес не задан' });
+      return a;
+    };
+
+    api.get('/balance', async (_req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      return getBalanceView(tron, a, config.usdtContract);
+    });
+
+    api.get('/transactions', async (req) => {
+      const q = z
+        .object({
+          direction: z.enum(['in', 'out']).optional(),
+          from: z.coerce.number().optional(),
+          to: z.coerce.number().optional(),
+          q: z.string().max(100).optional(),
+          limit: z.coerce.number().int().min(1).max(500).default(50),
+          offset: z.coerce.number().int().min(0).default(0),
+        })
+        .parse(req.query);
+      return store.listTx(q).map((t) => txView(t, store.contactName(t.counterparty)));
+    });
+
+    api.patch('/transactions/:hash', async (req, reply) => {
+      const { hash } = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      const s = z.string().max(200).nullable().optional();
+      const body = z.object({ label: s, category: s, note: s }).parse(req.body);
+      if (!store.updateTxNotes(hash, body)) return reply.code(404).send({ error: 'not found' });
+      return txView(store.getTx(hash)!, store.contactName(store.getTx(hash)!.counterparty));
+    });
+
+    api.get('/contacts', async () => store.listContacts());
+    api.post('/contacts', async (req, reply) => {
+      const b = z.object({ address: z.string(), name: z.string().min(1).max(64) }).parse(req.body);
+      if (!isTronAddress(b.address)) return reply.code(400).send({ error: 'Неверный адрес' });
+      store.upsertContact(b.address, b.name);
+      return { ok: true };
+    });
+    api.delete('/contacts/:address', async (req) => {
+      const { address } = req.params as { address: string };
+      store.deleteContact(address);
+      return { ok: true };
+    });
+
+    /** Параметры блока для локальной сборки транзакции в Mini App. */
+    api.get('/ref-block', async () => tron.getRefBlock());
+
+    /** Проверки перед отправкой: новый ли адрес, контракт ли, хватит ли TRX, примерная комиссия. */
+    api.get('/precheck', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const q = z.object({ to: z.string(), amount: z.string().regex(/^\d+$/) }).parse(req.query);
+      if (!isTronAddress(q.to)) return reply.code(400).send({ error: 'Неверный адрес получателя' });
+      if (q.to === a) return reply.code(400).send({ error: 'Это ваш собственный адрес' });
+      const [energy, price, res, acc, recipient] = await Promise.all([
+        tron.estimateTransferEnergy(a, q.to, BigInt(q.amount), config.usdtContract),
+        tron.getEnergyPriceSun(),
+        tron.getResources(a),
+        tron.getAccount(a, config.usdtContract),
+        tron.getAccount(q.to, config.usdtContract),
+      ]);
+      const energyToBurn = Math.max(0, energy - res.energy);
+      const bandwidthSun = res.bandwidth >= 345 ? 0 : 345 * 1000;
+      const feeSun = energyToBurn * price + bandwidthSun;
+      return {
+        energy,
+        feeSun,
+        feeLimitSun: Math.max(feeSun * 2, 30_000_000),
+        trxSun: acc.trxSun.toString(),
+        usdtRaw: acc.usdtRaw.toString(),
+        enoughTrx: acc.trxSun >= BigInt(feeSun),
+        enoughUsdt: acc.usdtRaw >= BigInt(q.amount),
+        newRecipient: !store.hasSentTo(q.to),
+        recipientActivated: recipient.activated,
+        contactName: store.contactName(q.to),
+      };
+    });
+
+    /** Приём подписанной в Mini App транзакции: проверка и отправка в сеть. */
+    api.post('/broadcast', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const tx = (req.body as { tx?: SignedTx }).tx;
+      let v;
+      try {
+        v = verifySignedTransfer(tx as SignedTx, a, config.usdtContract);
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+      const r = await tron.broadcast(tx!);
+      if (!r.ok) return reply.code(502).send({ error: r.message ?? 'broadcast failed' });
+      store.insertTx({
+        tx_hash: v.txID,
+        time: Date.now(),
+        direction: 'out',
+        counterparty: v.to,
+        amount_raw: v.amount.toString(),
+        fee_sun: null,
+        energy_used: null,
+        status: 'pending',
+        block: null,
+        suspicious: 0,
+      });
+      return { txID: v.txID };
+    });
+
+    api.get('/export', async (req, reply) => {
+      const q = z.object({ format: z.enum(['csv', 'xlsx']).default('csv'), period: z.enum(['month', 'year', 'all']).default('all') }).parse(req.query);
+      const r = periodRange(q.period);
+      const txs = store.listTx({ from: r.from, to: r.to, limit: 1_000_000 });
+      const name = (x: string) => store.contactName(x);
+      reply.header('content-disposition', `attachment; filename="usdt-${r.label}.${q.format}"`);
+      if (q.format === 'csv') return reply.type('text/csv; charset=utf-8').send(toCsv(txs, config.explorerTx, name));
+      return reply
+        .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .send(await toXlsx(txs, config.explorerTx, name));
+    });
+  }, { prefix: '/api' });
+
+  // ---- статика Mini App ----
+  const dist = resolve(config.MINIAPP_DIST);
+  if (existsSync(dist)) {
+    await app.register(fastifyStatic, { root: dist, index: ['index.html'] });
+  } else {
+    app.get('/', async () => 'Mini App ещё не собрана (npm run build -w miniapp).');
+  }
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'bad request', issues: err.issues });
+    req.log.error(err);
+    return reply.code(500).send({ error: 'internal error' });
+  });
+
+  // Mini App открывается в iframe Telegram Web, поэтому X-Frame-Options не ставим;
+  // поэтому ограничиваемся базовыми заголовками.
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('referrer-policy', 'no-referrer');
+  });
+
+  return app;
+}

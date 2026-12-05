@@ -1,0 +1,209 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export type Direction = 'in' | 'out';
+export type TxStatus = 'pending' | 'confirmed' | 'failed';
+
+export interface TxRow {
+  tx_hash: string;
+  time: number; // unix ms
+  direction: Direction;
+  counterparty: string;
+  amount_raw: string; // USDT, 6 знаков после запятой, целое в строке
+  fee_sun: number | null;
+  energy_used: number | null;
+  status: TxStatus;
+  block: number | null;
+  label: string | null;
+  category: string | null;
+  note: string | null;
+  suspicious: number; // 0 | 1
+  fail_reason: string | null;
+}
+
+export interface Contact {
+  address: string;
+  name: string;
+  created_at: number;
+}
+
+const MIGRATIONS: string[] = [
+  `CREATE TABLE IF NOT EXISTS transactions (
+     tx_hash      TEXT PRIMARY KEY,
+     time         INTEGER NOT NULL,
+     direction    TEXT NOT NULL CHECK (direction IN ('in','out')),
+     counterparty TEXT NOT NULL,
+     amount_raw   TEXT NOT NULL,
+     fee_sun      INTEGER,
+     energy_used  INTEGER,
+     status       TEXT NOT NULL CHECK (status IN ('pending','confirmed','failed')),
+     block        INTEGER,
+     label        TEXT,
+     category     TEXT,
+     note         TEXT,
+     suspicious   INTEGER NOT NULL DEFAULT 0,
+     fail_reason  TEXT
+   );
+   CREATE INDEX IF NOT EXISTS tx_time ON transactions(time);
+   CREATE INDEX IF NOT EXISTS tx_counterparty ON transactions(counterparty);
+   CREATE TABLE IF NOT EXISTS contacts (
+     address    TEXT PRIMARY KEY,
+     name       TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   );
+   CREATE TABLE IF NOT EXISTS settings (
+     key   TEXT PRIMARY KEY,
+     value TEXT NOT NULL
+   );`,
+];
+
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.migrate();
+  }
+
+  private migrate() {
+    this.db.exec('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)');
+    const row = this.db.prepare('SELECT v FROM schema_version').get() as { v: number } | undefined;
+    let v = row?.v ?? 0;
+    if (!row) this.db.prepare('INSERT INTO schema_version (v) VALUES (0)').run();
+    while (v < MIGRATIONS.length) {
+      this.db.exec(MIGRATIONS[v]!);
+      v++;
+      this.db.prepare('UPDATE schema_version SET v = ?').run(v);
+    }
+  }
+
+  // ---- settings ----
+  getSetting(key: string): string | null {
+    const r = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+  setSetting(key: string, value: string) {
+    this.db
+      .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, value);
+  }
+  deleteSetting(key: string) {
+    this.db.prepare('DELETE FROM settings WHERE key = ?').run(key);
+  }
+  get walletAddress(): string | null {
+    return this.getSetting('wallet_address');
+  }
+
+  // ---- transactions ----
+  getTx(hash: string): TxRow | null {
+    return (this.db.prepare('SELECT * FROM transactions WHERE tx_hash = ?').get(hash) as unknown as TxRow) ?? null;
+  }
+
+  /** Вставляет новую запись. Возвращает true, если запись новая. */
+  insertTx(tx: Omit<TxRow, 'label' | 'category' | 'note' | 'fail_reason'> & Partial<TxRow>): boolean {
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO transactions
+         (tx_hash, time, direction, counterparty, amount_raw, fee_sun, energy_used, status, block, label, category, note, suspicious, fail_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        tx.tx_hash,
+        tx.time,
+        tx.direction,
+        tx.counterparty,
+        tx.amount_raw,
+        tx.fee_sun ?? null,
+        tx.energy_used ?? null,
+        tx.status,
+        tx.block ?? null,
+        tx.label ?? null,
+        tx.category ?? null,
+        tx.note ?? null,
+        tx.suspicious ?? 0,
+        tx.fail_reason ?? null,
+      );
+    return Number(res.changes) > 0;
+  }
+
+  updateTxChain(hash: string, p: { status: TxStatus; block?: number | null; fee_sun?: number | null; energy_used?: number | null; time?: number; fail_reason?: string | null }) {
+    this.db
+      .prepare(
+        `UPDATE transactions SET status = ?, block = COALESCE(?, block), fee_sun = COALESCE(?, fee_sun),
+         energy_used = COALESCE(?, energy_used), time = COALESCE(?, time), fail_reason = ? WHERE tx_hash = ?`,
+      )
+      .run(p.status, p.block ?? null, p.fee_sun ?? null, p.energy_used ?? null, p.time ?? null, p.fail_reason ?? null, hash);
+  }
+
+  updateTxNotes(hash: string, p: { label?: string | null; category?: string | null; note?: string | null }): boolean {
+    const cur = this.getTx(hash);
+    if (!cur) return false;
+    this.db
+      .prepare('UPDATE transactions SET label = ?, category = ?, note = ? WHERE tx_hash = ?')
+      .run(
+        p.label !== undefined ? p.label : cur.label,
+        p.category !== undefined ? p.category : cur.category,
+        p.note !== undefined ? p.note : cur.note,
+        hash,
+      );
+    return true;
+  }
+
+  listTx(f: { direction?: Direction; from?: number; to?: number; q?: string; limit?: number; offset?: number } = {}): TxRow[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (f.direction) { where.push('direction = ?'); args.push(f.direction); }
+    if (f.from !== undefined) { where.push('time >= ?'); args.push(f.from); }
+    if (f.to !== undefined) { where.push('time < ?'); args.push(f.to); }
+    if (f.q) {
+      where.push('(counterparty LIKE ? OR label LIKE ? OR category LIKE ? OR note LIKE ? OR tx_hash LIKE ?)');
+      const like = `%${f.q}%`;
+      args.push(like, like, like, like, like);
+    }
+    const sql = `SELECT * FROM transactions ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+                 ORDER BY time DESC LIMIT ? OFFSET ?`;
+    args.push(f.limit ?? 50, f.offset ?? 0);
+    return this.db.prepare(sql).all(...args) as unknown as TxRow[];
+  }
+
+  pendingOutgoing(): TxRow[] {
+    return this.db.prepare(`SELECT * FROM transactions WHERE status = 'pending'`).all() as unknown as TxRow[];
+  }
+
+  /** Все адреса, на которые мы уже отправляли (подтверждённо), плюс контакты. */
+  trustedAddresses(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT address AS a FROM contacts
+         UNION SELECT counterparty AS a FROM transactions WHERE direction = 'out' AND status = 'confirmed'`,
+      )
+      .all() as { a: string }[];
+    return rows.map((r) => r.a);
+  }
+
+  hasSentTo(address: string): boolean {
+    return !!this.db
+      .prepare(`SELECT 1 FROM transactions WHERE direction = 'out' AND status = 'confirmed' AND counterparty = ? LIMIT 1`)
+      .get(address);
+  }
+
+  // ---- contacts ----
+  listContacts(): Contact[] {
+    return this.db.prepare('SELECT * FROM contacts ORDER BY name COLLATE NOCASE').all() as unknown as Contact[];
+  }
+  upsertContact(address: string, name: string) {
+    this.db
+      .prepare('INSERT INTO contacts (address, name, created_at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET name = excluded.name')
+      .run(address, name, Date.now());
+  }
+  deleteContact(address: string) {
+    this.db.prepare('DELETE FROM contacts WHERE address = ?').run(address);
+  }
+  contactName(address: string): string | null {
+    const r = this.db.prepare('SELECT name FROM contacts WHERE address = ?').get(address) as { name: string } | undefined;
+    return r?.name ?? null;
+  }
+}

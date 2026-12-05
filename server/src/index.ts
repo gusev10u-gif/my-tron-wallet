@@ -1,0 +1,85 @@
+import { existsSync } from 'node:fs';
+import { webhookCallback } from 'grammy';
+import { loadConfig } from './config.js';
+import { Store } from './db.js';
+import { TronClient } from './tron.js';
+import { createBot, BOT_COMMANDS } from './bot.js';
+import { Watcher } from './watcher.js';
+import { buildApi } from './api.js';
+import type { Notifier } from './notify.js';
+
+function loadDotEnv() {
+  for (const p of ['.env', '../.env']) {
+    if (existsSync(p)) {
+      process.loadEnvFile(p);
+      return;
+    }
+  }
+}
+
+async function main() {
+  loadDotEnv();
+  const config = loadConfig();
+  const store = new Store(config.DB_PATH);
+  const tron = new TronClient(config.tronApiUrl, config.TRONGRID_API_KEY);
+
+  let notify: Notifier = async () => undefined;
+  const watcher = new Watcher({
+    store,
+    tron,
+    usdtContract: config.usdtContract,
+    trxLowThresholdSun: BigInt(Math.round(config.TRX_LOW_THRESHOLD * 1e6)),
+    notify: (t, o) => notify(t, o),
+    log: (m, e) => console.error(m, e),
+  });
+  const onAddressChanged = async () => { await watcher.tick(); };
+
+  const { bot, notify: botNotify } = createBot({ config, store, tron, onAddressChanged });
+  notify = botNotify;
+
+  const webhookPath = '/telegram/webhook';
+  const app = await buildApi({
+    config,
+    store,
+    tron,
+    onAddressChanged,
+    webhook:
+      config.BOT_MODE === 'webhook'
+        ? { path: webhookPath, handler: webhookCallback(bot, 'fastify', { secretToken: config.WEBHOOK_SECRET }) as never }
+        : undefined,
+  });
+
+  await bot.api.setMyCommands(BOT_COMMANDS);
+  if (config.publicUrl.startsWith('https://')) {
+    await bot.api.setChatMenuButton({
+      chat_id: config.OWNER_TELEGRAM_ID,
+      menu_button: { type: 'web_app', text: 'Кошелёк', web_app: { url: `${config.publicUrl}/` } },
+    }).catch((e) => console.warn('menu button:', e.message));
+  }
+
+  await app.listen({ port: config.PORT, host: config.HOST });
+
+  if (config.BOT_MODE === 'webhook') {
+    await bot.api.setWebhook(`${config.publicUrl}${webhookPath}`, { secret_token: config.WEBHOOK_SECRET, drop_pending_updates: true });
+  } else {
+    await bot.api.deleteWebhook();
+    void bot.start({ onStart: (me) => console.log(`bot @${me.username} started (polling)`) });
+  }
+
+  watcher.start(config.POLL_INTERVAL_SEC);
+  console.log(`network=${config.network} address=${store.walletAddress ?? '(не задан)'}`);
+
+  const shutdown = async () => {
+    watcher.stop();
+    await bot.stop().catch(() => undefined);
+    await app.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+main().catch((e) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});
