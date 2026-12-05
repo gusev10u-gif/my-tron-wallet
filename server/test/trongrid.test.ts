@@ -20,7 +20,7 @@ describe('TronClient rate limits', () => {
     const f = vi.fn().mockImplementation(async () => busy());
     const c = new TronClient('https://x', undefined, f as unknown as typeof fetch, 2, 1, 0);
     await expect(c.getAccount(ADDR, USDT)).rejects.toBeInstanceOf(TronGridError);
-    expect(f).toHaveBeenCalledTimes(3);
+    expect(f).toHaveBeenCalledTimes(4); // 3 попытки /v1 + запасной запрос
   });
 
   it('caches account for a few seconds', async () => {
@@ -55,5 +55,17 @@ describe('error mapping with Mini App served', () => {
     const r = await app.inject({ url: '/api/balance', headers: { authorization: auth } });
     expect(r.statusCode).toBe(503);
     expect(r.json().error).toMatch(/Сеть TRON/);
+  });
+});
+
+describe('account fallback', () => {
+  it('uses full-node API when /v1 is rate limited', async () => {
+    const f = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/v1/')) return busy();
+      if (url.endsWith('/wallet/getaccount')) return ok({ address: ADDR, balance: 5_000_000 });
+      return ok({ constant_result: [(1_000_000_000n).toString(16).padStart(64, '0')] });
+    });
+    const c = new TronClient('https://x', 'k', f as unknown as typeof fetch, 1, 1, 0);
+    expect(await c.getAccount(ADDR, USDT)).toEqual({ activated: true, trxSun: 5_000_000n, usdtRaw: 1_000_000_000n });
   });
 });

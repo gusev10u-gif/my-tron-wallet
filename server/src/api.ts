@@ -178,7 +178,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const price = await tron.getEnergyPriceSun();
       const res = await tron.getResources(a);
       const acc = await tron.getAccount(a, config.usdtContract);
-      const recipient = await tron.getAccount(q.to, config.usdtContract);
+      // Данные получателя нужны только для подсказки о цене: их сбой не должен мешать отправке.
+      const recipient = await tron.getAccount(q.to, config.usdtContract).catch(() => null);
       const energyToBurn = Math.max(0, energy - res.energy);
       const bandwidthSun = res.bandwidth >= 345 ? 0 : 345 * 1000;
       const feeSun = energyToBurn * price + bandwidthSun;
@@ -191,7 +192,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         enoughTrx: acc.trxSun >= BigInt(feeSun),
         enoughUsdt: acc.usdtRaw >= BigInt(q.amount),
         newRecipient: !store.hasSentTo(q.to),
-        recipientActivated: recipient.activated,
+        recipientActivated: recipient ? recipient.activated : true,
         contactName: store.contactName(q.to),
       };
     });

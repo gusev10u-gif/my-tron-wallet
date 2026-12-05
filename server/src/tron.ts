@@ -122,6 +122,30 @@ export class TronClient {
   }
 
   private async fetchAccount(address: string, usdtContract: string): Promise<AccountState> {
+    try {
+      return await this.fetchAccountV1(address, usdtContract);
+    } catch (e) {
+      // /v1 у TronGrid ограничивается строже: при 429 берём то же самое через API полной ноды.
+      if (!(e instanceof TronGridError) || e.status !== 429) throw e;
+      return this.fetchAccountNode(address, usdtContract);
+    }
+  }
+
+  private async fetchAccountNode(address: string, usdtContract: string): Promise<AccountState> {
+    const acc = await this.reqOnce<{ address?: string; balance?: number }>('/wallet/getaccount', { address, visible: true });
+    if (!acc.address) return { activated: false, trxSun: 0n, usdtRaw: 0n };
+    const r = await this.reqOnce<{ constant_result?: string[]; result?: { result?: boolean } }>('/wallet/triggerconstantcontract', {
+      owner_address: address,
+      contract_address: usdtContract,
+      function_selector: 'balanceOf(address)',
+      parameter: toHex41(address).slice(2).padStart(64, '0'),
+      visible: true,
+    });
+    const hex = r.constant_result?.[0];
+    return { activated: true, trxSun: BigInt(acc.balance ?? 0), usdtRaw: hex ? BigInt('0x' + hex) : 0n };
+  }
+
+  private async fetchAccountV1(address: string, usdtContract: string): Promise<AccountState> {
     const r = await this.req<{ data?: Array<{ balance?: number; trc20?: Array<Record<string, string>> }> }>(
       `/v1/accounts/${address}`,
     );
