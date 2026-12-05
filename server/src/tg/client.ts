@@ -133,6 +133,26 @@ export class TgService {
     await c.sendMessage(this.peer(id), { message: address });
   }
 
+  /** Ищет личный чат по id: сначала среди последних, иначе в списке диалогов. */
+  private async findUser(c: TelegramClient, id: string): Promise<Api.User> {
+    const known = this.peers.get(id);
+    if (known) return known;
+    for (const d of await c.getDialogs({ limit: 200 })) {
+      if (d.entity instanceof Api.User && d.entity.id.toString() === id) return d.entity;
+    }
+    throw new Error('Чат не найден в Telegram');
+  }
+
+  /**
+   * Пересылает сообщение-источник в «Избранное»: оттуда Telegram даёт перейти
+   * к нему в исходном чате (ссылки на сообщения личных чатов в Mini App не открываются).
+   */
+  async forwardToSaved(id: string, messageId: number): Promise<void> {
+    const c = await this.getClient();
+    const user = await this.findUser(c, id);
+    await c.forwardMessages('me', { messages: [messageId], fromPeer: user });
+  }
+
   /** Текст составляет сервер (шаблон), из Mini App произвольный текст не принимается. */
   async sendText(id: string, text: string): Promise<void> {
     const c = await this.getClient();

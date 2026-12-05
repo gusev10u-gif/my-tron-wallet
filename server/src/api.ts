@@ -128,6 +128,16 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       return txView(store.getTx(hash)!, store.contactName(store.getTx(hash)!.counterparty));
     });
 
+    /** Переслать в «Избранное» сообщение, из которого взят адрес этой транзакции. */
+    api.post('/transactions/:hash/tg-forward', async (req, reply) => {
+      const { hash } = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      const src = parseTgSource(store.getTx(hash)?.tg_source);
+      if (!src) return reply.code(404).send({ error: 'У этой транзакции нет сообщения-источника' });
+      if (!d.tg || !d.tg.configured) return reply.code(409).send({ error: 'Telegram не подключён' });
+      await d.tg.forwardToSaved(src.peerId, src.messageId);
+      return { ok: true };
+    });
+
     api.get('/contacts', async () => store.listContacts());
     api.post('/contacts', async (req, reply) => {
       const b = z.object({ address: z.string(), name: z.string().min(1).max(64) }).parse(req.body);

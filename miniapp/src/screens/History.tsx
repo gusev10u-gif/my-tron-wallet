@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Tx } from '../lib/api';
 import { fmt } from '../lib/money';
 import { useWallet } from '../wallet-context';
-import { Addr, Banner, Top, alertMsg, copy } from '../ui';
+import { Addr, Banner, Top, alertMsg } from '../ui';
 import { tg } from '../lib/telegram';
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
@@ -55,8 +55,13 @@ function TxDetails({ t, onClose, onSaved }: { t: Tx; onClose: () => void; onSave
           <div className="hint">Адрес взят из Telegram</div>
           <p style={{ margin: '4px 0' }}><b>{t.tgSource.peerName}</b> · {t.tgSource.fromMe ? 'вы писали' : 'писал(а)'} {new Date(t.tgSource.date).toLocaleString('ru-RU')}</p>
           <p className="hint" style={{ margin: '0 0 8px' }}>«{t.tgSource.snippet}»</p>
-          <button className="secondary" onClick={() => { location.href = t.tgSource!.link; }}>Открыть сообщение</button>
-          <button className="link" onClick={async () => { if (await copy(t.tgSource!.link)) alertMsg('Ссылка скопирована'); }}>Скопировать ссылку</button>
+          <button className="secondary" onClick={async () => {
+            try {
+              await api.tgForwardSource(t.hash);
+              alertMsg('Сообщение переслано в «Избранное». Откройте его и нажмите стрелку рядом с сообщением, чтобы перейти к нему в чате.');
+            } catch (e) { alertMsg((e as Error).message); }
+          }}>Переслать сообщение в «Избранное»</button>
+          {t.tgSource.username && <button className="link" onClick={() => tg?.openTelegramLink(`https://t.me/${t.tgSource!.username}`)}>Открыть чат с {t.tgSource.peerName} ›</button>}
         </div>
       )}
       <label>Метка контрагента</label>

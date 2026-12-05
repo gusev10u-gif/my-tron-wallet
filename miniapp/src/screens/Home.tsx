@@ -5,6 +5,7 @@ import { useWallet } from '../wallet-context';
 import { Banner, navigate, Addr, alertMsg, confirmMsg } from '../ui';
 import { TxItem } from './History';
 import { PeerRow, useRecentPeers } from './People';
+import { loadPendingRest } from './Send';
 
 const ICONS = {
   send: 'M12 19V5M5 12l7-7 7 7',
@@ -40,6 +41,7 @@ export function Home() {
     return () => clearInterval(t);
   }, []);
 
+  const pending = loadPendingRest();
   const lowTrx = bal && Number(bal.trxSun) / 1e6 < w.state.trxLowThreshold;
   const mismatch = w.localAddress && w.state.address && w.localAddress !== w.state.address;
 
@@ -66,6 +68,12 @@ export function Home() {
           {w.canSign && <button className="link" aria-label="Заблокировать" onClick={w.lock}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d={ICONS.lock} /></svg></button>}
         </div>
       </div>
+      {pending && (
+        <Banner kind="warn">
+          Тест ушёл, остаток ждёт вашего подтверждения.
+          <button style={{ marginTop: 8 }} onClick={() => navigate('send?resume=1')}>Перейти к остатку</button>
+        </Banner>
+      )}
       {mismatch && <Banner kind="danger">Адрес на сервере (<Addr a={w.state.address!} />) не совпадает с адресом из ключа на телефоне.</Banner>}
       {!w.canSign && <Banner kind="warn">Здесь нет защищённого хранилища (например, Telegram Desktop): только просмотр. Отправка — с телефона.</Banner>}
 

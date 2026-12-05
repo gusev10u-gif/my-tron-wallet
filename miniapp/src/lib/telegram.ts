@@ -32,6 +32,7 @@ export interface WebApp {
   showAlert(msg: string, cb?: () => void): void;
   showConfirm(msg: string, cb: (ok: boolean) => void): void;
   openLink(url: string): void;
+  openTelegramLink(url: string): void;
   disableVerticalSwipes?: () => void;
   enableClosingConfirmation?: () => void;
   HapticFeedback?: { notificationOccurred(t: 'error' | 'success' | 'warning'): void };
