@@ -30,7 +30,7 @@ export function App() {
       const [s, ks] = await Promise.all([api.state(), getKeyStore()]);
       setState(s);
       setStore(ks);
-      setBlob(ks ? await loadSeedBlob(ks) : null);
+      setBlob(ks ? await loadSeedBlob(ks, s.network) : null);
     } catch (e) {
       setError((e as Error).message);
     }

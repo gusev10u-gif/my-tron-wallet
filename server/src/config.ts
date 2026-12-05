@@ -58,3 +58,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     publicUrl: c.PUBLIC_URL.replace(/\/$/, ''),
   };
 }
+
+export function dbPathFor(path: string, network: string): string {
+  if (network !== 'mainnet' || path === ':memory:') return path;
+  return path.endsWith('.db') ? path.slice(0, -3) + '-mainnet.db' : path + '-mainnet';
+}

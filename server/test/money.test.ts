@@ -17,3 +17,12 @@ describe('money', () => {
     expect(shortAddr('TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t')).toBe('TR7NHq…gjLj6t');
   });
 });
+
+import { dbPathFor } from '../src/config.js';
+describe('dbPathFor', () => {
+  it('keeps nile db, separates mainnet', () => {
+    expect(dbPathFor('/data/wallet.db', 'nile')).toBe('/data/wallet.db');
+    expect(dbPathFor('/data/wallet.db', 'mainnet')).toBe('/data/wallet-mainnet.db');
+    expect(dbPathFor(':memory:', 'mainnet')).toBe(':memory:');
+  });
+});
