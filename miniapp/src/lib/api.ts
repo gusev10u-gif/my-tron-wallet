@@ -63,6 +63,7 @@ export const api = {
   tgStatus: () => call<{ connected: boolean }>('GET', '/tg/status'),
   tgRecent: () => call<Peer[]>('GET', '/tg/recent'),
   tgSuggest: (id: string) => call<Suggestion[]>('GET', `/tg/suggest/${id}`),
+  tgTestNotice: (id: string, txId: string) => call<{ ok: true; text: string }>('POST', '/tg/test-notice', { id, txId }),
   tgSendAddress: (id: string) => call<{ ok: true }>('POST', '/tg/send-address', { id }),
   txStatus: (hash: string) => call<{ status: 'pending' | 'confirmed' | 'failed'; failReason?: string | null; feeSun?: number | null }>('GET', `/tx-status/${hash}`),
   broadcast: (tx: SignedTx, source?: { peerId: string; messageId: number }) => call<{ txID: string }>('POST', '/broadcast', { tx, source }),

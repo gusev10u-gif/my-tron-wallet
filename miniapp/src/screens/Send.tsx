@@ -42,6 +42,8 @@ export function Send() {
   const [busy, setBusy] = useState(false);
   const [newAddrOk, setNewAddrOk] = useState(false);
   const [stages, setStages] = useState<Stage[]>([]);
+  /** Сообщение «Проверь тест …» собеседнику после подтверждения теста */
+  const [notice, setNotice] = useState<'' | 'sent' | string>('');
   const [note, setNote] = useState('');
   const [noteSaved, setNoteSaved] = useState(false);
   const [noteBusy, setNoteBusy] = useState(false);
@@ -160,6 +162,11 @@ export function Send() {
     for (let i = from; i < list.length; i++) {
       try {
         lastTx = await runOne(i, list[i]!);
+        if (list[i]!.kind === 'test' && peer) {
+          // не блокируем отправку остатка: сообщение уходит параллельно
+          const p = peer;
+          api.tgTestNotice(p.id, lastTx).then(() => setNotice('sent')).catch((e) => setNotice((e as Error).message));
+        }
       } catch (e) {
         update(i, { state: 'failed', error: (e as Error).message });
         haptic('error');
@@ -225,6 +232,8 @@ export function Send() {
             </div>
           ))}
         </div>
+        {notice === 'sent' && peer && <Banner kind="info">{peer.name}: отправлено «Проверь тест {fmt(stages[0]!.amountRaw).replace(/\.00$/, '')} USDT».</Banner>}
+        {notice && notice !== 'sent' && <Banner kind="warn">Не удалось написать в Telegram: {notice}</Banner>}
         {!done && !failed && <Banner kind="info">Не закрывайте кошелёк, пока идёт отправка.</Banner>}
         {failed && (
           <>
@@ -283,6 +292,7 @@ export function Send() {
             </div>
           ))}
           {n === 2 && <p className="hint">Второй перевод уйдёт автоматически после подтверждения первого.</p>}
+          {n === 2 && peer && <p className="hint">После теста {peer.name} получит от вас в Telegram: «Проверь тест {fmt(plan[0]!.amountRaw).replace(/\.00$/, '')} USDT».</p>}
           <div className="between" style={{ marginTop: 8 }}><span className="hint">Комиссия ×{n} (примерно)</span><span>{fmt(totalFee)} TRX</span></div>
           <div className="between"><span className="hint">TRX после отправки</span><span>{fmt(trxAfter > 0n ? trxAfter : 0n)} TRX</span></div>
         </div>
@@ -296,7 +306,7 @@ export function Send() {
             <label className="check"><input type="checkbox" checked={newAddrOk} onChange={(e) => setNewAddrOk(e.target.checked)} /> Адрес проверен</label>
           </Banner>
         )}
-        <button disabled={!enoughTrx || !pc.enoughUsdt || !newAddrOk} onClick={() => { setPinErr(''); setStages([]); setStep('pin'); }}>Подтвердить PIN-кодом</button>
+        <button disabled={!enoughTrx || !pc.enoughUsdt || !newAddrOk} onClick={() => { setPinErr(''); setStages([]); setNotice(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
         <button className="link" onClick={() => setStep('form')}>Изменить</button>
       </div>
     );

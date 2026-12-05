@@ -133,6 +133,12 @@ export class TgService {
     await c.sendMessage(this.peer(id), { message: address });
   }
 
+  /** Текст составляет сервер (шаблон), из Mini App произвольный текст не принимается. */
+  async sendText(id: string, text: string): Promise<void> {
+    const c = await this.getClient();
+    await c.sendMessage(this.peer(id), { message: text });
+  }
+
   async close() {
     await this.client?.disconnect().catch(() => undefined);
   }

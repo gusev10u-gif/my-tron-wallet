@@ -25,6 +25,10 @@ export interface ApiDeps {
   webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
 }
 
+export function testNoticeText(amountRaw: string): string {
+  return `Проверь тест ${formatUsdt(amountRaw).replace(/\.00$/, '')} USDT`;
+}
+
 function txView(t: TxRow, contactName: string | null) {
   return {
     hash: t.tx_hash,
@@ -248,6 +252,18 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       if (!own) return reply.code(409).send({ error: 'Адрес не задан' });
       await tg.sendAddress(id, own, config.network);
       return { ok: true };
+    });
+
+    /** После тестового перевода: «Проверь тест 11 USDT» собеседнику, которому платим. */
+    api.post('/tg/test-notice', async (req, reply) => {
+      const tg = needTg(reply);
+      if (!tg) return;
+      const b = z.object({ id: z.string().regex(/^\d{1,20}$/), txId: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.body);
+      const tx = store.getTx(b.txId);
+      if (!tx || tx.direction !== 'out' || tx.status === 'failed') return reply.code(404).send({ error: 'Тестовый перевод не найден' });
+      const text = testNoticeText(tx.amount_raw);
+      await tg.sendText(b.id, text);
+      return { ok: true, text };
     });
 
     api.get('/export', async (req, reply) => {
