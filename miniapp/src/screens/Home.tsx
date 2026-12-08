@@ -12,11 +12,14 @@ const ICONS = {
   send: 'M12 19V5M5 12l7-7 7 7',
   receive: 'M12 5v14M5 12l7 7 7-7',
   history: 'M4 6h16M4 12h16M4 18h10',
+  contacts: 'M16 20v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 20v-1a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   lock: 'M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z',
 };
 const Icon = ({ d }: { d: string }) => (
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
 );
+
+const plural = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? 'перевод' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'перевода' : 'переводов');
 
 export function Home() {
   const w = useWallet();
@@ -40,7 +43,11 @@ export function Home() {
   useEffect(() => {
     load();
     const t = setInterval(load, 20_000);
-    return () => clearInterval(t);
+    // обновить сразу, когда приложение вернулось на экран
+    const on = () => load();
+    window.addEventListener('wallet:refresh', on);
+    document.addEventListener('visibilitychange', on);
+    return () => { clearInterval(t); window.removeEventListener('wallet:refresh', on); document.removeEventListener('visibilitychange', on); };
   }, []);
 
   const pending = loadPendingRest();
@@ -80,6 +87,7 @@ export function Home() {
           <button disabled={!w.canSign} onClick={() => navigate('send')}><span className="circle"><Icon d={ICONS.send} /></span>Отправить</button>
           <button onClick={() => navigate('receive')}><span className="circle"><Icon d={ICONS.receive} /></span>Получить</button>
           <button onClick={() => navigate('history')}><span className="circle"><Icon d={ICONS.history} /></span>История</button>
+          <button onClick={() => navigate('contacts')}><span className="circle"><Icon d={ICONS.contacts} /></span>Контакты</button>
           <button onClick={() => navigate('history?export=1')}><span className="circle"><Icon d="M12 3v12M7 10l5 5 5-5M5 21h14" /></span>Экспорт</button>
         </div>
       </div>
@@ -92,7 +100,17 @@ export function Home() {
       {mismatch && <Banner kind="danger">Адрес на сервере (<Addr a={w.state.address!} />) не совпадает с адресом из ключа на телефоне.</Banner>}
       {!w.canSign && <Banner kind="warn">Здесь нет защищённого хранилища (например, Telegram Desktop): только просмотр. Отправка — с телефона.</Banner>}
 
-      {lowTrx && <Banner kind="warn">TRX на комиссии мало. Пополните TRX на этот же адрес, иначе отправить USDT не получится.</Banner>}
+      {bal && (
+        <div className="card">
+          <div className="between"><h2>TRX на комиссии</h2><b style={{ color: lowTrx ? 'var(--danger)' : undefined }}>{fmt(bal.trxSun)} TRX</b></div>
+          <div className={`trx-meter${lowTrx ? ' low' : ''}`}><i style={{ width: `${Math.min(100, (bal.transfersLeftRent ?? bal.transfersLeft) / 20 * 100)}%` }} /></div>
+          <p className="hint" style={{ marginTop: 8 }}>
+            Хватит примерно на {bal.transfersLeft} {plural(bal.transfersLeft)} со сжиганием TRX
+            {bal.transfersLeftRent != null ? ` или на ${bal.transfersLeftRent} с арендой энергии` : ''}. Перевод с тестом 11 USDT — это 2 перевода.
+          </p>
+          {lowTrx && <p className="err" style={{ marginTop: 6 }}>TRX мало: пополните TRX на этот же адрес, иначе отправить USDT не получится. Бот тоже напомнит.</p>}
+        </div>
+      )}
       {bal && !bal.activated && <p className="hint">Адрес ещё не активирован: он активируется первым входящим переводом.</p>}
       {err && <Banner kind="danger">{err}</Banner>}
 

@@ -11,6 +11,8 @@ export interface State {
 }
 export interface Balance {
   usdtRaw: string; trxSun: string; activated: boolean; energyPriceSun: number; typicalFeeSun: number; transfersLeft: number;
+  /** Комиссия перевода с арендой энергии (sun) или null; переводов хватит с арендой */
+  rentFeeSun: number | null; transfersLeftRent: number | null;
 }
 export interface Tx {
   hash: string; time: number; direction: 'in' | 'out'; counterparty: string; contactName: string | null;
@@ -23,10 +25,18 @@ export interface TgSource { peerId: string; peerName: string; username: string |
 export interface Precheck {
   energy: number; feeSun: number; feeLimitSun: number; trxSun: string; usdtRaw: string;
   enoughTrx: boolean; enoughUsdt: boolean; newRecipient: boolean; recipientActivated: boolean; contactName: string | null;
+  /** Цена аренды энергии на один перевод (sun) или null, если аренда сейчас недоступна */
+  rentFeeSun: number | null;
+  /** Адрес в белом списке (контакт с отметкой «доверенный») */
+  trusted: boolean;
+  /** Похож на адрес из контактов или истории, но не совпадает: возможна подмена */
+  similarTo: { address: string; name: string | null } | null;
 }
+export type FeeMode = 'rent' | 'burn';
+export interface Settings { transferLimitUsdt: number; feeMode: FeeMode }
 export interface Peer { id: string; name: string; username: string | null }
 export interface Suggestion { address: string; amount: string | null; messageId: number; date: number; fromMe: boolean; snippet: string; contactName: string | null; sentBefore: boolean }
-export interface Contact { address: string; name: string; created_at: number }
+export interface Contact { address: string; name: string; label: string | null; trusted: boolean; created_at: number }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public body?: unknown) { super(message); }
@@ -57,7 +67,13 @@ export const api = {
   updateTx: (hash: string, b: { label?: string | null; category?: string | null; note?: string | null }) =>
     call<Tx>('PATCH', `/transactions/${hash}`, b),
   contacts: () => call<Contact[]>('GET', '/contacts'),
-  addContact: (address: string, name: string) => call('POST', '/contacts', { address, name }),
+  addContact: (address: string, name: string, extra: { label?: string | null; trusted?: boolean } = {}) =>
+    call('POST', '/contacts', { address, name, ...extra }),
+  deleteContact: (address: string) => call('DELETE', `/contacts/${address}`),
+  settings: () => call<Settings>('GET', '/settings'),
+  saveSettings: (b: Partial<Settings>) => call<Settings>('PATCH', '/settings', b),
+  /** Арендовать энергию на свой адрес перед переводом. Возвращает, когда энергия уже начислена. */
+  rentEnergy: (energy: number) => call<{ ok: true; priceSun: number }>('POST', '/energy/rent', { energy }),
   refBlock: () => call<RefBlock>('GET', '/ref-block'),
   precheck: (to: string, amountRaw: bigint) => call<Precheck>('GET', `/precheck?to=${to}&amount=${amountRaw}`),
   tgStatus: () => call<{ connected: boolean }>('GET', '/tg/status'),

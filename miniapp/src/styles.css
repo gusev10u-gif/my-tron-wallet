@@ -74,14 +74,14 @@ label.check input { width: 20px; height: 20px; }
 .pill { white-space: nowrap; font-size: 12px; font-weight: 600; color: #8a5a00; background: #ffe7a3; padding: 6px 10px; border-radius: 999px; }
 .iconbtn { width: 36px !important; height: 36px; min-height: 36px !important; padding: 0 !important; border-radius: 50% !important; background: none !important; border: 1px solid var(--line2) !important; color: var(--text) !important; display: flex; align-items: center; justify-content: center; font-size: 15px; }
 .addr-pill { font-family: ui-monospace, Menlo, monospace; font-size: 13px; background: none; border: 1px solid var(--line2); color: var(--text); padding: 6px 12px; border-radius: 999px; min-height: 0; width: auto; font-weight: 500; }
-.hero { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-bottom: 6px; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding-bottom: 6px; }
 .hero .label { display: none; }
 .hero .amount { font-size: 72px; font-weight: 300; letter-spacing: -3px; line-height: 1; margin-top: 26px; }
 .hero .amount .frac { color: var(--hint); }
 .hero .sub { color: var(--hint); font-size: 15px; margin-top: 6px; }
-.actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; align-self: stretch; margin-top: 22px; }
-.actions button { background: none; color: var(--text); min-height: 0; padding: 0; font-size: 13px; font-weight: 500; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.actions button .circle { width: 56px; height: 56px; border-radius: 50%; border: 1.5px solid var(--line2); display: flex; align-items: center; justify-content: center; }
+.actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-self: stretch; margin-top: 22px; }
+.actions button { background: none; color: var(--text); min-height: 0; padding: 0; font-size: 12px; font-weight: 500; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.actions button .circle { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid var(--line2); display: flex; align-items: center; justify-content: center; }
 .actions button svg { stroke: var(--text); stroke-width: 1.8; }
 .txicon { width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-weight: 700; flex: none; }
 
@@ -124,7 +124,7 @@ label.check input { width: 20px; height: 20px; }
 .stage { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .stage:last-child { border-bottom: 0; }
 .dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 6px; background: var(--line2); flex: none; }
-.dot.sign, .dot.sent { background: #d99a00; animation: pulse 1s infinite alternate; }
+.dot.rent, .dot.sign, .dot.sent { background: #d99a00; animation: pulse 1s infinite alternate; }
 .dot.confirmed { background: var(--ok); }
 .dot.failed { background: var(--danger); }
 @keyframes pulse { to { opacity: .35; } }
@@ -138,3 +138,21 @@ label.check input { width: 20px; height: 20px; }
 .sheet { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .row > .iconbtn, .row > .addr-pill { flex: none; }
 .addr-pill { white-space: nowrap; }
+
+/* контакты */
+.contact { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.contact:last-child { border-bottom: 0; }
+.tag { font-size: 12px; color: var(--hint); border: 1px solid var(--line2); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chips button { width: auto; min-height: 34px; padding: 6px 12px; font-size: 14px; font-weight: 500; background: none; color: var(--text); border: 1px solid var(--line2); }
+.chips button.on { border-color: var(--text); background: var(--text); color: var(--bg); }
+
+/* комиссия: аренда энергии или сжечь TRX */
+.choice { display: flex; gap: 12px; align-items: flex-start; text-align: left; background: none; color: var(--text); border: 1.5px solid var(--line2); border-radius: 16px; padding: 12px 14px; min-height: 0; font-weight: 400; }
+.choice.on { border-color: var(--accent); background: var(--accent-soft); }
+.choice .radio { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line2); margin-top: 2px; }
+.choice.on .radio { border: 6px solid var(--accent); }
+.fee { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.trx-meter { height: 6px; border-radius: 3px; background: var(--surface2); overflow: hidden; margin-top: 8px; }
+.trx-meter i { display: block; height: 100%; background: var(--ok); border-radius: 3px; }
+.trx-meter.low i { background: var(--danger); }
