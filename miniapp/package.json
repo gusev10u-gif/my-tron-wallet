@@ -6,7 +6,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:demo": "vite build -c vite.demo.config.ts",
+    "dev:demo": "vite -c vite.demo.config.ts --open /demo.html"
   },
   "devDependencies": {
     "@types/qrcode": "^1.5.6",
