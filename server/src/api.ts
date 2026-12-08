@@ -11,6 +11,9 @@ import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
 import type { TgService } from './tg/client.js';
+import type { EnergyRenter } from './energy.js';
+import { looksLikeAddress } from './poisoning.js';
+import { TYPICAL_TRANSFER_ENERGY } from './balance.js';
 
 export interface ApiDeps {
   config: Config;
@@ -23,7 +26,12 @@ export interface ApiDeps {
   tg?: TgService;
   /** Для webhook-режима бота */
   webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
+  /** Аренда энергии (если провайдер подключён) */
+  energy?: EnergyRenter;
 }
+
+export type FeeMode = 'rent' | 'burn';
+export const DEFAULT_TRANSFER_LIMIT_USDT = 1000;
 
 export function testNoticeText(amountRaw: string): string {
   return `Проверь тест ${formatUsdt(amountRaw).replace(/\.00$/, '')} USDT`;
@@ -53,6 +61,16 @@ function txView(t: TxRow, contactName: string | null) {
 
 export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   const { config, store, tron } = d;
+  const settings = () => {
+    const limit = Number(store.getSetting('transfer_limit_usdt') ?? DEFAULT_TRANSFER_LIMIT_USDT);
+    const fee = store.getSetting('fee_mode');
+    return {
+      transferLimitUsdt: Number.isFinite(limit) ? limit : DEFAULT_TRANSFER_LIMIT_USDT,
+      feeMode: (fee === 'rent' || fee === 'burn' ? fee : 'rent') as FeeMode,
+    };
+  };
+  /** Цена аренды или null: сбой провайдера не должен ломать баланс и отправку. */
+  const rentQuote = async (energy: number) => (d.energy ? d.energy.quoteSun(energy).catch(() => null) : null);
   const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization'] }, bodyLimit: 64 * 1024 });
 
   app.get('/healthz', async () => ({ ok: true }));
@@ -90,8 +108,30 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       explorerTx: config.explorerTx,
       address: store.walletAddress,
       trxLowThreshold: config.TRX_LOW_THRESHOLD,
-      transferLimitUsdt: Number(store.getSetting('transfer_limit_usdt') ?? 1000),
+      transferLimitUsdt: settings().transferLimitUsdt,
     }));
+
+    /** Лимит перевода (выше — дополнительная проверка) и способ оплаты комиссии. */
+    api.get('/settings', async () => settings());
+    api.patch('/settings', async (req) => {
+      const b = z.object({
+        transferLimitUsdt: z.number().min(0).max(1e12).optional(),
+        feeMode: z.enum(['rent', 'burn']).optional(),
+      }).parse(req.body);
+      if (b.transferLimitUsdt !== undefined) store.setSetting('transfer_limit_usdt', String(b.transferLimitUsdt));
+      if (b.feeMode !== undefined) store.setSetting('fee_mode', b.feeMode);
+      return settings();
+    });
+
+    /** Арендовать энергию на свой адрес перед подписью перевода. */
+    api.post('/energy/rent', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const { energy } = z.object({ energy: z.number().int().positive().max(1_000_000) }).parse(req.body);
+      if (!d.energy) return reply.code(501).send({ error: 'Аренда энергии не подключена. Выберите «Сжечь TRX».' });
+      const r = await d.energy.rent(a, energy);
+      return { ok: true, priceSun: r.priceSun };
+    });
 
     api.post('/wallet', async (req, reply) => {
       const body = z.object({ address: z.string(), replace: z.boolean().optional() }).parse(req.body);
@@ -114,7 +154,13 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     api.get('/balance', async (_req, reply) => {
       const a = needAddr(reply);
       if (!a) return;
-      return getBalanceView(tron, a, config.usdtContract);
+      const v = await getBalanceView(tron, a, config.usdtContract);
+      const rentFeeSun = await rentQuote(TYPICAL_TRANSFER_ENERGY);
+      return {
+        ...v,
+        rentFeeSun,
+        transfersLeftRent: rentFeeSun ? Number(BigInt(v.trxSun) / BigInt(rentFeeSun)) : null,
+      };
     });
 
     api.get('/transactions', async (req) => {
@@ -152,9 +198,14 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
 
     api.get('/contacts', async () => store.listContacts());
     api.post('/contacts', async (req, reply) => {
-      const b = z.object({ address: z.string(), name: z.string().min(1).max(64) }).parse(req.body);
+      const b = z.object({
+        address: z.string(),
+        name: z.string().trim().min(1).max(64),
+        label: z.string().trim().max(32).nullable().optional(),
+        trusted: z.boolean().optional(),
+      }).parse(req.body);
       if (!isTronAddress(b.address)) return reply.code(400).send({ error: 'Неверный адрес' });
-      store.upsertContact(b.address, b.name);
+      store.upsertContact(b.address, b.name, { label: b.label === '' ? null : b.label, trusted: b.trusted });
       return { ok: true };
     });
     api.delete('/contacts/:address', async (req) => {
@@ -194,6 +245,9 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         newRecipient: !store.hasSentTo(q.to),
         recipientActivated: recipient ? recipient.activated : true,
         contactName: store.contactName(q.to),
+        rentFeeSun: await rentQuote(energy),
+        trusted: store.isTrusted(q.to),
+        similarTo: findSimilar(q.to, store.knownAddresses()),
       };
     });
 
@@ -331,4 +385,10 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   });
 
   return app;
+}
+
+/** Известный адрес, на который похож `addr` (совпадают начало и конец, середина другая): возможна подмена. */
+export function findSimilar<T extends { address: string }>(addr: string, known: T[]): T | null {
+  if (known.some((k) => k.address === addr)) return null;
+  return known.find((k) => looksLikeAddress(addr, k.address)) ?? null;
 }

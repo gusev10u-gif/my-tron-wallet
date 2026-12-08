@@ -95,3 +95,52 @@ describe('test notice', () => {
     expect(tg.sendText).toHaveBeenCalledWith('5', 'Проверь тест 11 USDT');
   });
 });
+
+describe('contacts, whitelist, settings, similar address', () => {
+  const REAL = 'TPkpJvSTQZJdSdAnyzzxiKNR1aMjA96Ldv';
+  const FAKE = 'TPkpJt3eTazmPmtCSqo1GNiG7rLTnK6Ldv';
+  const MY = 'TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH';
+  const h = { authorization: auth(111) };
+
+  it('stores label and trusted, keeps them on rename', async () => {
+    const store = new Store(':memory:');
+    const app = await buildApi({ config, store, tron: {} as TronClient });
+    await app.inject({ method: 'POST', url: '/api/contacts', headers: h, payload: { address: REAL, name: 'Сергей', label: 'Поставщик', trusted: true } });
+    await app.inject({ method: 'POST', url: '/api/contacts', headers: h, payload: { address: REAL, name: 'Сергей Опт' } });
+    const list = (await app.inject({ url: '/api/contacts', headers: h })).json();
+    expect(list).toEqual([expect.objectContaining({ address: REAL, name: 'Сергей Опт', label: 'Поставщик', trusted: true })]);
+  });
+
+  it('reads and saves settings', async () => {
+    const store = new Store(':memory:');
+    const app = await buildApi({ config, store, tron: {} as TronClient });
+    expect((await app.inject({ url: '/api/settings', headers: h })).json()).toEqual({ transferLimitUsdt: 1000, feeMode: 'rent' });
+    const r = await app.inject({ method: 'PATCH', url: '/api/settings', headers: h, payload: { transferLimitUsdt: 500, feeMode: 'burn' } });
+    expect(r.json()).toEqual({ transferLimitUsdt: 500, feeMode: 'burn' });
+    expect((await app.inject({ url: '/api/state', headers: h })).json().transferLimitUsdt).toBe(500);
+  });
+
+  it('energy rental is off until a provider is connected', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', MY);
+    const app = await buildApi({ config, store, tron: {} as TronClient });
+    expect((await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65000 } })).statusCode).toBe(501);
+  });
+
+  it('precheck flags look-alike address and whitelist', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', MY);
+    store.upsertContact(REAL, 'Сергей', { trusted: true });
+    const tron = {
+      estimateTransferEnergy: async () => 64_285,
+      getEnergyPriceSun: async () => 100,
+      getResources: async () => ({ energy: 0, bandwidth: 0 }),
+      getAccount: async () => ({ trxSun: 50_000_000n, usdtRaw: 100_000_000n, activated: true }),
+    } as unknown as TronClient;
+    const app = await buildApi({ config, store, tron });
+    const fake = (await app.inject({ url: `/api/precheck?to=${FAKE}&amount=1000000`, headers: h })).json();
+    expect(fake).toMatchObject({ trusted: false, similarTo: { address: REAL, name: 'Сергей' }, rentFeeSun: null });
+    const real = (await app.inject({ url: `/api/precheck?to=${REAL}&amount=1000000`, headers: h })).json();
+    expect(real).toMatchObject({ trusted: true, similarTo: null });
+  });
+});
