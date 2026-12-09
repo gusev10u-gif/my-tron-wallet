@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { api, type Contact, type Settings } from '../lib/api';
 import { isTronAddress } from '../lib/wallet';
 import { findSimilar } from '../lib/poison';
-import { Addr, Banner, Top, confirmMsg, hashQuery } from '../ui';
+import { Addr, Banner, PinPad, Top, confirmMsg, hashQuery } from '../ui';
+import { bioAvailable, bioEnabled, bioLabel, disableBio, enableBio } from '../lib/biometric';
+import { useWallet } from '../wallet-context';
 import { haptic } from '../lib/telegram';
 
 const LABELS = ['Поставщик', 'Клиент', 'Биржа', 'Личное'];
@@ -15,11 +17,30 @@ export function Contacts() {
   const [limitSaved, setLimitSaved] = useState(false);
   const [edit, setEdit] = useState<Contact | 'new' | null>(() => (hashQuery().get('add') ? 'new' : null));
   const [filter, setFilter] = useState('');
+  const w = useWallet();
+  const [bioAvail, setBioAvail] = useState(false);
+  const [bioOn, setBioOn] = useState(false);
+  const [pinFor, setPinFor] = useState(false);
+  const [pinErr, setPinErr] = useState('');
+  useEffect(() => { void bioAvailable().then(setBioAvail); void bioEnabled().then(setBioOn); }, []);
   const load = () => api.contacts().then(setList).catch(() => setList([]));
   useEffect(() => {
     void load();
     api.settings().then((s) => { setSettings(s); setLimit(String(s.transferLimitUsdt)); }).catch(() => undefined);
   }, []);
+
+  if (pinFor)
+    return (
+      <div>
+        <PinPad title="Введите PIN" hint={`Чтобы включить вход по ${bioLabel()}`} error={pinErr} onDone={async (pin) => {
+          try { await w.unlock(pin); } catch (e) { setPinErr((e as Error).message); return; }
+          const ok = await enableBio(pin);
+          setBioOn(ok); setPinFor(false); setPinErr('');
+          if (ok) haptic('success');
+        }} />
+        <button className="link" onClick={() => setPinFor(false)}>Отмена</button>
+      </div>
+    );
 
   if (edit) return <ContactForm initial={edit === 'new' ? null : edit} all={list ?? []} onClose={() => { setEdit(null); void load(); }} />;
 
@@ -29,7 +50,15 @@ export function Contacts() {
     <div>
       <Top title="Контакты" />
       <div className="card">
-        <h2 style={{ marginBottom: 10 }}>Защита переводов</h2>
+        <h2 style={{ marginBottom: 10 }}>Безопасность</h2>
+        {bioAvail && (
+          <div className="between" style={{ marginBottom: 12 }}>
+            <span>Вход и подпись по {bioLabel()}<br /><span className="hint">{bioOn ? 'Включено' : 'Сейчас только PIN'}</span></span>
+            <button className="secondary" style={{ width: 'auto', minHeight: 40, padding: '8px 14px' }} onClick={async () => {
+              if (bioOn) { await disableBio(); setBioOn(false); } else setPinFor(true);
+            }}>{bioOn ? 'Выключить' : 'Включить'}</button>
+          </div>
+        )}
         <label style={{ marginTop: 0 }}>Лимит без дополнительной проверки, USDT</label>
         <div className="row" style={{ marginTop: 10 }}>
           <input style={{ flex: 3 }} inputMode="numeric" value={limit} onChange={(e) => { setLimit(e.target.value.replace(/\D/g, '')); setLimitSaved(false); }} />

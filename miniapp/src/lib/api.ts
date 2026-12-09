@@ -71,6 +71,7 @@ export const api = {
     call('POST', '/contacts', { address, name, ...extra }),
   deleteContact: (address: string) => call('DELETE', `/contacts/${address}`),
   settings: () => call<Settings>('GET', '/settings'),
+  rate: () => call<{ usdtRub: number; updatedAt: number }>('GET', '/rate'),
   saveSettings: (b: Partial<Settings>) => call<Settings>('PATCH', '/settings', b),
   /** Арендовать энергию на свой адрес перед переводом. Возвращает, когда энергия уже начислена. */
   rentEnergy: (energy: number) => call<{ ok: true; priceSun: number }>('POST', '/energy/rent', { energy }),

@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, type State } from './lib/api';
 import { getKeyStore, loadSeedBlob, type KeyStore } from './lib/storage';
 import type { EncryptedBlob } from './lib/crypto';
 import { insideTelegram, tg } from './lib/telegram';
 import { Ctx, type WalletCtx } from './wallet-context';
 import { unlockWithPin } from './pin';
-import { Banner, PinPad, useRoute } from './ui';
+import { Banner, PinPad, confirmMsg, useRoute } from './ui';
+import { bioAsked, bioAvailable, bioEnabled, bioLabel, enableBio, pinByBio, setBioAsked } from './lib/biometric';
 import { Onboarding } from './screens/Onboarding';
 import { Home } from './screens/Home';
 import { Receive } from './screens/Receive';
@@ -25,6 +26,8 @@ export function App() {
   const [pinErr, setPinErr] = useState('');
   const [busy, setBusy] = useState(false);
   const lastActivity = useRef(Date.now());
+  const [bio, setBio] = useState(false);
+  const bioPrompted = useRef(false);
   const route = useRoute();
 
   const reload = useCallback(async () => {
@@ -72,29 +75,31 @@ export function App() {
     return acc;
   };
 
-  // Есть ключ — сначала PIN.
+  // Есть ключ — сначала PIN (или Face ID / отпечаток, если включены).
   if (blob && locked) {
-    return (
-      <PinPad
-        title="Введите PIN"
-        error={pinErr}
-        busy={busy}
-        onDone={async (pin) => {
-          setBusy(true);
-          try {
-            const acc = await unlock(pin);
-            if (localStorage.getItem('address') !== acc.address) localStorage.setItem('address', acc.address);
-            setPinErr('');
-            setLocked(false);
-          } catch (e) {
-            setPinErr((e as Error).message);
-            tg?.HapticFeedback?.notificationOccurred('error');
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-    );
+    const doUnlock = async (pin: string, viaBio = false) => {
+      setBusy(true);
+      try {
+        const acc = await unlock(pin);
+        if (localStorage.getItem('address') !== acc.address) localStorage.setItem('address', acc.address);
+        setPinErr('');
+        setLocked(false);
+        if (!viaBio && !bioAsked() && (await bioAvailable()) && !(await bioEnabled())) {
+          setBioAsked();
+          if (await confirmMsg(`Входить и подписывать переводы по ${bioLabel()} вместо PIN? Отключить можно в разделе «Контакты» → «Безопасность».`)) await enableBio(pin);
+        }
+      } catch (e) {
+        setPinErr((e as Error).message);
+        tg?.HapticFeedback?.notificationOccurred('error');
+      } finally {
+        setBusy(false);
+      }
+    };
+    const tryBio = async () => {
+      const pin = await pinByBio('Вход в кошелёк');
+      if (pin) await doUnlock(pin, true);
+    };
+    return <BioLock bio={bio} setBio={setBio} prompted={bioPrompted} tryBio={tryBio}><PinPad title="Введите PIN" error={pinErr} busy={busy} onDone={(p) => doUnlock(p)} onBiometric={bio ? tryBio : undefined} bioLabel={bioLabel()} /></BioLock>;
   }
 
   if (!blob && !state.address) {
@@ -114,4 +119,16 @@ export function App() {
 
   const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : <Home />;
   return <Ctx.Provider value={ctx}>{screen}</Ctx.Provider>;
+}
+
+/** Проверяет, включена ли биометрия, и один раз сам предлагает войти по ней. */
+function BioLock({ bio, setBio, prompted, tryBio, children }: { bio: boolean; setBio: (v: boolean) => void; prompted: { current: boolean }; tryBio: () => Promise<void>; children: ReactNode }) {
+  useEffect(() => {
+    void bioEnabled().then((on) => {
+      setBio(on);
+      if (on && !prompted.current) { prompted.current = true; void tryBio(); }
+    });
+  }, []);
+  void bio;
+  return <>{children}</>;
 }

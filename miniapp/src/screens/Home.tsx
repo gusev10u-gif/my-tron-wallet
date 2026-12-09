@@ -7,6 +7,7 @@ import { TxItem } from './History';
 import { PeerRow, useRecentPeers } from './People';
 import { loadPendingRest } from './Send';
 import { useTheme } from '../lib/theme';
+import { rub, useRubRate } from '../lib/rate';
 
 const ICONS = {
   send: 'M12 19V5M5 12l7-7 7 7',
@@ -31,6 +32,10 @@ export function Home() {
   const { peers } = useRecentPeers();
   const { theme, next: toggleTheme } = useTheme();
   const address = w.localAddress ?? w.state.address ?? '';
+  const rate = useRubRate();
+  const [hidden, setHidden] = useState(() => localStorage.getItem('hide_balance') === '1');
+  const toggleHidden = () => { const v = !hidden; setHidden(v); localStorage.setItem('hide_balance', v ? '1' : '0'); };
+  const whole = bal ? (BigInt(bal.usdtRaw) / 1_000_000n) * 1_000_000n : 0n;
 
   const load = () => {
     api.balance().then(setBal).catch((e) => setErr(e.message));
@@ -75,14 +80,18 @@ export function Home() {
           <h1 style={{ fontSize: 18 }}>Кошелёк</h1>
           <div className="row" style={{ flex: 'none', gap: 8 }}>
             <button className="addr-pill" onClick={async () => { if (address && (await copy(address))) alertMsg('Адрес скопирован'); }}>{address ? `${address.slice(0, 4)}…${address.slice(-5)}` : '—'}</button>
+            <button className="iconbtn eye" aria-label={hidden ? 'Показать баланс' : 'Скрыть баланс'} onClick={toggleHidden}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{hidden ? <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6C3.9 8.4 2 12 2 12s4 7 10 7a9.8 9.8 0 0 0 5.4-1.6" /> : <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />}</svg>
+            </button>
             <button className="iconbtn" aria-label={theme === 'dark' ? 'Дневная тема' : 'Ночная тема'} onClick={toggleTheme}>{theme === 'dark' ? '☀️' : '🌙'}</button>
             {w.canSign && <button className="iconbtn" aria-label="Заблокировать" onClick={w.lock}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d={ICONS.lock} /></svg></button>}
           </div>
         </div>
         {w.state.network === 'nile' && <span className="pill" style={{ marginTop: 10 }}>ТЕСТ · NILE</span>}
         <span className="label">Баланс</span>
-        <div className="amount">{bal ? <>{fmt(bal.usdtRaw).split('.')[0]}<span className="frac">.{fmt(bal.usdtRaw).split('.')[1] ?? '00'}</span></> : '—'}</div>
-        <span className="sub">USDT в сети TRON{bal ? ` · ${fmt(bal.trxSun, 0)} TRX на комиссии` : ''}</span>
+        <div className="amount" onClick={toggleHidden} style={{ cursor: 'pointer' }}>{!bal ? '—' : hidden ? '••••••' : fmt(whole)}</div>
+        <span className="sub">USDT в сети TRON</span>
+        {bal && rate != null && <span className="rub">{hidden ? '•••• ₽' : rub(whole, rate)}</span>}
         <div className="actions">
           <button disabled={!w.canSign} onClick={() => navigate('send')}><span className="circle"><Icon d={ICONS.send} /></span>Отправить</button>
           <button onClick={() => navigate('receive')}><span className="circle"><Icon d={ICONS.receive} /></span>Получить</button>
@@ -106,7 +115,7 @@ export function Home() {
           <div className={`trx-meter${lowTrx ? ' low' : ''}`}><i style={{ width: `${Math.min(100, (bal.transfersLeftRent ?? bal.transfersLeft) / 20 * 100)}%` }} /></div>
           <p className="hint" style={{ marginTop: 8 }}>
             Хватит примерно на {bal.transfersLeft} {plural(bal.transfersLeft)} со сжиганием TRX
-            {bal.transfersLeftRent != null ? ` или на ${bal.transfersLeftRent} с арендой энергии` : ''}. Перевод с тестом 11 USDT — это 2 перевода.
+            {bal.transfersLeftRent != null ? ` или на ${bal.transfersLeftRent} с арендой энергии` : ''}. Перевод больше 10 000 USDT идёт с тестом, это 2 перевода.
           </p>
           {lowTrx && <p className="err" style={{ marginTop: 6 }}>TRX мало: пополните TRX на этот же адрес, иначе отправить USDT не получится. Бот тоже напомнит.</p>}
         </div>
@@ -130,7 +139,7 @@ export function Home() {
 
       <div className="card" style={{ paddingTop: 6, paddingBottom: 6 }}>
         <div className="between" style={{ paddingTop: 6 }}><h2>Операции</h2><button className="link" onClick={() => navigate('history')}>Все</button></div>
-        {txs.length ? txs.map((t) => <TxItem key={t.hash} t={t} />) : <p className="hint" style={{ padding: '8px 0 12px' }}>Операций пока нет.</p>}
+        {txs.length ? txs.map((t) => <TxItem key={t.hash} t={t} hide={hidden} />) : <p className="hint" style={{ padding: '8px 0 12px' }}>Операций пока нет.</p>}
       </div>
     </div>
   );

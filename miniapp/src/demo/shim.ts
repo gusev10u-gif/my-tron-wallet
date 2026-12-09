@@ -19,11 +19,9 @@ try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); } catch 
 
 // Каждое открытие прототипа начинается с чистого состояния (тема сохраняется).
 const theme = localStorage.getItem('theme_mode');
-const design = localStorage.getItem('demo_design');
 const fresh = sessionStorageGet('demo_fresh') === '1';
 for (const k of ['pending_rest_v1', 'pin_failures', 'address']) localStorage.removeItem(k);
 if (theme) localStorage.setItem('theme_mode', theme);
-if (design) localStorage.setItem('demo_design', design);
 function sessionStorageGet(k: string) { try { const v = sessionStorage.getItem(k); sessionStorage.removeItem(k); return v; } catch { return null; } }
 
 export const DEMO_PIN = '123456';
@@ -61,7 +59,7 @@ const suggest: Record<string, Suggestion[]> = {
   '102': [{ address: A[1]!, amount: '320.50', messageId: 502, date: now - 5 * H, fromMe: false, snippet: 'Мой адрес TN9bP1…', contactName: null, sentBefore: false }],
   '103': [],
   '104': [{ address: FAKE, amount: '900', messageId: 503, date: now - D, fromMe: false, snippet: 'Новый адрес для оплаты', contactName: null, sentBefore: false }],
-  '105': [{ address: A[2]!, amount: '4200', messageId: 504, date: now - 3 * H, fromMe: true, snippet: 'Отправлю 4200 на TX2B6v…', contactName: 'Поставщик', sentBefore: true }],
+  '105': [{ address: A[2]!, amount: '12000', messageId: 504, date: now - 3 * H, fromMe: true, snippet: 'Отправлю 12000 на TPkpJv…', contactName: 'Поставщик', sentBefore: true }],
 };
 
 let usdt = 12_840_500_000n; // 12 840.50
@@ -86,7 +84,7 @@ const sent = new Map<string, number>(); // txId -> время отправки
 const feeOf = new Map<string, number>();
 let rented = false;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
-const fmtU = (raw: string | bigint) => (Number(raw) / 1e6).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 6 }).replace(',', '.');
+const fmtU = (raw: string | bigint) => (Number(raw) / 1e6).toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 6 }).replace(',', '.');
 let trxWarned = false;
 function checkTrx() {
   const low = trx < 20_000_000n;
@@ -168,6 +166,7 @@ async function route(method: string, url: URL, body: any): Promise<R> {
     return { body: { ok: true } };
   }
   if (p === '/settings' && method === 'GET') return { body: settings };
+  if (p === '/rate') return { body: { usdtRub: 79.6, updatedAt: Date.now() } };
   if (p === '/settings') { Object.assign(settings, body); return { body: settings }; }
   if (p === '/energy/rent') { rented = true; return { body: { ok: true, priceSun: RENT_FEE }, delay: 1500 }; }
   if (p === '/ref-block') return { body: { ref_block_bytes: 'a1b2', ref_block_hash: '0123456789abcdef', expiration: Date.now() + 60_000, timestamp: Date.now() } };
@@ -246,6 +245,22 @@ function openLink(href: string) {
   document.body.append(a); a.click(); a.remove();
 }
 
+// ---------- Face ID: в прототипе вместо сканера окно с подтверждением ----------
+function bioMgr() {
+  let token = '';
+  const m = {
+    isInited: true, isBiometricAvailable: true, isAccessGranted: false, isBiometricTokenSaved: false, biometricType: 'face' as const,
+    init: (cb?: () => void) => cb?.(),
+    requestAccess: (_p: { reason?: string }, cb?: (g: boolean) => void) => { m.isAccessGranted = true; cb?.(true); },
+    authenticate: (p: { reason?: string }, cb?: (ok: boolean, t?: string) => void) => {
+      void dialog(`Face ID\n${p.reason ?? ''}\n\n(в прототипе — имитация сканирования лица)`, [{ t: 'Отмена', v: false }, { t: 'Посмотреть в камеру', v: true, primary: true }])
+        .then((ok) => cb?.(ok, ok ? token : undefined));
+    },
+    updateBiometricToken: (t: string, cb?: (ok: boolean) => void) => { token = t; m.isBiometricTokenSaved = !!t; cb?.(true); },
+  };
+  return m;
+}
+
 // ---------- защищённое хранилище: сид прототипа, зашифрованный PIN 123456 ----------
 const secure = new Map<string, string>();
 let seeded: Promise<void> | null = null;
@@ -259,6 +274,7 @@ window.Telegram = {
     showConfirm: (msg, cb) => { void dialog(msg, [{ t: 'Отмена', v: false }, { t: 'OK', v: true, primary: true }]).then(cb); },
     openLink, openTelegramLink: openLink,
     HapticFeedback: { notificationOccurred() {} },
+    BiometricManager: bioMgr(),
     SecureStorage: {
       getItem: (k, cb) => { void ensureSeed().then(() => cb(null, secure.get(k) ?? null)); },
       setItem: (k, v, cb) => { secure.set(k, v); cb?.(null, true); },
@@ -311,15 +327,7 @@ function panel() {
     if (v === 'trx') { trx += 100_000_000n; checkTrx(); bot('⬇️ Получено 100 TRX на комиссии'); window.dispatchEvent(new Event('wallet:refresh')); }
   };
   el.append(sim);
-  const DESIGNS: Array<[string, string]> = [['', 'Воздух (сейчас)'], ['graphite', '1. Графит'], ['orange', '2. Оранж'], ['bank', '3. Банк'], ['mono', '4. Моно'], ['night', '5. Ночь'], ['paper', '6. Бумага'], ['glass', '7. Стекло'], ['large', '8. Крупный'], ['telegram', '9. Телеграм'], ['mint', '10. Мята']];
-  const ds = document.createElement('select');
-  ds.setAttribute('aria-label', 'Дизайн');
-  ds.innerHTML = DESIGNS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
-  const setDesign = (v: string) => { if (v) document.documentElement.dataset.design = v; else delete document.documentElement.dataset.design; try { localStorage.setItem('demo_design', v); } catch { /* */ } };
-  ds.value = localStorage.getItem('demo_design') ?? '';
-  setDesign(ds.value);
-  ds.onchange = () => setDesign(ds.value);
-  el.insertBefore(ds, sim);
+
   mk('Сначала', () => { location.hash = ''; location.reload(); });
   mk('Новый', () => { try { sessionStorage.setItem('demo_fresh', '1'); } catch { /* */ } location.hash = ''; location.reload(); });
   document.body.prepend(el);

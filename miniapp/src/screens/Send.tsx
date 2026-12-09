@@ -8,6 +8,8 @@ import { planTransfers, tronscanLink, type PlannedTransfer } from '../lib/sendpl
 import { useWallet } from '../wallet-context';
 import { Addr, Banner, PinPad, Top, confirmMsg, copy, hashQuery, navigate } from '../ui';
 import { haptic, tg } from '../lib/telegram';
+import { bioEnabled, bioLabel, pinByBio } from '../lib/biometric';
+import { rub, useRubRate } from '../lib/rate';
 
 type Step = 'form' | 'confirm' | 'pin' | 'run';
 type StageState = 'wait' | 'rent' | 'sign' | 'sent' | 'confirmed' | 'failed';
@@ -53,6 +55,9 @@ export function Send() {
   const [bal, setBal] = useState<Balance | null>(null);
   const [feeMode, setFeeMode] = useState<FeeMode>('rent');
   const [limitUsdt, setLimitUsdt] = useState(w.state.transferLimitUsdt);
+  const [bio, setBio] = useState(false);
+  const rate = useRubRate();
+  useEffect(() => { void bioEnabled().then(setBio); }, []);
   /** Дополнительная проверка: последние 6 символов адреса, набранные вручную */
   const [tail6, setTail6] = useState('');
   const [newName, setNewName] = useState('');
@@ -285,7 +290,8 @@ export function Send() {
   if (step === 'pin')
     return (
       <div>
-        <PinPad title="Введите PIN" hint={stages.length ? 'Повторить отправку остатка' : `Подписать ${plan.length === 2 ? '2 перевода' : 'перевод'} на ${fmt(amountRaw ?? 0n)} USDT`} error={pinErr} busy={busy} onDone={onPin} />
+        <PinPad title="Введите PIN" hint={stages.length ? 'Повторить отправку остатка' : `Подписать ${plan.length === 2 ? '2 перевода' : 'перевод'} на ${fmt(amountRaw ?? 0n)} USDT`} error={pinErr} busy={busy} onDone={onPin}
+          onBiometric={bio ? async () => { const p = await pinByBio('Подписать перевод'); if (p) await onPin(p); } : undefined} bioLabel={bioLabel()} />
         <button className="link" onClick={() => setStep(stages.length ? 'run' : 'confirm')}>Отмена</button>
       </div>
     );
@@ -382,6 +388,7 @@ export function Send() {
           <p style={{ fontSize: 17 }}><Addr a={dest} /></p>
           <div className="hint">Сумма</div>
           <div className="big">{fmt(amountRaw)} <span style={{ fontSize: 18 }}>USDT</span></div>
+          {rate != null && <div className="rub">{rub(amountRaw, rate)}</div>}
         </div>
         <div className="card">
           {plan.map((p, i) => (
@@ -488,6 +495,7 @@ export function Send() {
         <input style={{ flex: 4 }} inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} />
         <button className="secondary" style={{ flex: 1 }} disabled={balanceRaw === null} onClick={() => balanceRaw !== null && setAmount(fmt(balanceRaw, 0).replace(/\s/g, ''))}>Всё</button>
       </div>
+      {amountRaw !== null && amountRaw > 0n && rate != null && <p className="hint">{rub(amountRaw, rate)} по курсу {rate.toLocaleString('ru-RU')} ₽</p>}
       {balanceRaw !== null && <p className="hint">Доступно: {fmt(balanceRaw)} USDT</p>}
       {amount && amountRaw === null && <p className="err">Неверная сумма (не больше 6 знаков после точки)</p>}
       {bal && plan.length > 0 && (() => {
@@ -503,7 +511,8 @@ export function Send() {
           </div>
         );
       })()}
-      {plan.length === 2 && <p className="hint">Сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, остаток {fmt(plan[1]!.amountRaw)} USDT — только когда вы подтвердите кнопкой. </p>}
+      {plan.length === 1 && amountRaw !== null && amountRaw > 11_000_000n && <p className="hint">До 10 000 USDT перевод уходит одним платежом, без теста.</p>}
+      {plan.length === 2 && <p className="hint">Больше 10 000 USDT: сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, остаток {fmt(plan[1]!.amountRaw)} USDT — только когда вы подтвердите кнопкой. </p>}
       {err && <Banner kind="danger">{err}</Banner>}
       <p />
       <button disabled={!toValid || !amountRaw || busy} onClick={review}>{busy ? 'Проверяю…' : 'Дальше'}</button>
