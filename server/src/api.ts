@@ -12,6 +12,7 @@ import { formatUsdt } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
 import type { TgService } from './tg/client.js';
 import type { EnergyRenter } from './energy.js';
+import { RateService } from './rate.js';
 import { looksLikeAddress } from './poisoning.js';
 import { TYPICAL_TRANSFER_ENERGY } from './balance.js';
 
@@ -28,10 +29,17 @@ export interface ApiDeps {
   webhook?: { path: string; handler: (req: FastifyRequest, reply: unknown) => Promise<unknown> };
   /** Аренда энергии (если провайдер подключён) */
   energy?: EnergyRenter;
+  /** Курс USDT → RUB */
+  rate?: RateService;
 }
 
 export type FeeMode = 'rent' | 'burn';
 export const DEFAULT_TRANSFER_LIMIT_USDT = 1000;
+
+/** «Отправил 12 000 USDT» + ссылка Tronscan: собеседнику после перевода. Без копеек, если их нет. */
+export function txLinkText(totalRaw: bigint | string, link: string): string {
+  return `Отправил ${formatUsdt(totalRaw).replace(/\.00$/, '')} USDT\n${link}`;
+}
 
 export function testNoticeText(amountRaw: string): string {
   return `Проверь тест ${formatUsdt(amountRaw).replace(/\.00$/, '')} USDT`;
@@ -70,6 +78,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     };
   };
   /** Цена аренды или null: сбой провайдера не должен ломать баланс и отправку. */
+  const rate = d.rate ?? new RateService();
   const rentQuote = async (energy: number) => (d.energy ? d.energy.quoteSun(energy).catch(() => null) : null);
   const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization'] }, bodyLimit: 64 * 1024 });
 
@@ -110,6 +119,17 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       trxLowThreshold: config.TRX_LOW_THRESHOLD,
       transferLimitUsdt: settings().transferLimitUsdt,
     }));
+
+    /** Курс USDT → RUB для подписей «≈ … ₽». */
+    api.get('/rate', async (req, reply) => {
+      try {
+        const r = await rate.get();
+        return { usdtRub: r.usdtRub, updatedAt: r.updatedAt };
+      } catch (e) {
+        req.log.warn(`rate: ${(e as Error).message}`);
+        return reply.code(503).send({ error: 'Курс рубля сейчас недоступен' });
+      }
+    });
 
     /** Лимит перевода (выше — дополнительная проверка) и способ оплаты комиссии. */
     api.get('/settings', async () => settings());
@@ -339,6 +359,27 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const tx = store.getTx(b.txId);
       if (!tx || tx.direction !== 'out' || tx.status === 'failed') return reply.code(404).send({ error: 'Тестовый перевод не найден' });
       const text = testNoticeText(tx.amount_raw);
+      await tg.sendText(b.id, text);
+      return { ok: true, text };
+    });
+
+    /**
+     * После перевода: собеседнику от имени владельца уходит «Отправил N USDT» и ссылка Tronscan на итоговую транзакцию.
+     * При переводе с тестом сумма считается вместе с тестовыми 11 USDT (testTxId).
+     */
+    api.post('/tg/tx-link', async (req, reply) => {
+      const tg = needTg(reply);
+      if (!tg) return;
+      const hex = z.string().regex(/^[0-9a-f]{64}$/);
+      const b = z.object({ id: z.string().regex(/^\d{1,20}$/), txId: hex, testTxId: hex.optional() }).parse(req.body);
+      const tx = store.getTx(b.txId);
+      if (!tx || tx.direction !== 'out' || tx.status === 'failed') return reply.code(404).send({ error: 'Перевод не найден' });
+      let total = BigInt(tx.amount_raw);
+      if (b.testTxId && b.testTxId !== b.txId) {
+        const t = store.getTx(b.testTxId);
+        if (t && t.direction === 'out' && t.status !== 'failed' && t.counterparty === tx.counterparty) total += BigInt(t.amount_raw);
+      }
+      const text = txLinkText(total, config.explorerTx + tx.tx_hash);
       await tg.sendText(b.id, text);
       return { ok: true, text };
     });

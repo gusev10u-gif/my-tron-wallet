@@ -144,3 +144,22 @@ describe('contacts, whitelist, settings, similar address', () => {
     expect(real).toMatchObject({ trusted: true, similarTo: null });
   });
 });
+
+describe('tx link to the payee', () => {
+  it('sends "Отправил N USDT" with Tronscan link, counting the test transfer', async () => {
+    const store = new Store(':memory:');
+    const to = 'TPkpJvSTQZJdSdAnyzzxiKNR1aMjA96Ldv';
+    const row = (hash: string, amount: string) => ({ tx_hash: hash, time: Date.now(), direction: 'out' as const, counterparty: to, amount_raw: amount, fee_sun: null, energy_used: null, status: 'confirmed' as const, block: null, suspicious: 0 });
+    store.insertTx(row('a'.repeat(64), '11000000'));
+    store.insertTx(row('b'.repeat(64), '11989000000'));
+    const tg = { configured: true, sendText: vi.fn(async () => undefined) };
+    const app = await buildApi({ config, store, tron: {} as TronClient, tg: tg as never });
+    const h = { authorization: auth(111) };
+    const r = await app.inject({ method: 'POST', url: '/api/tg/tx-link', headers: h, payload: { id: '5', txId: 'b'.repeat(64), testTxId: 'a'.repeat(64) } });
+    expect(r.statusCode).toBe(200);
+    expect(tg.sendText).toHaveBeenCalledWith('5', `Отправил 12000 USDT\nhttps://nile.tronscan.org/#/transaction/${'b'.repeat(64)}`);
+    const single = await app.inject({ method: 'POST', url: '/api/tg/tx-link', headers: h, payload: { id: '5', txId: 'a'.repeat(64) } });
+    expect(single.json().text).toMatch(/^Отправил 11 USDT\n/);
+    expect((await app.inject({ method: 'POST', url: '/api/tg/tx-link', headers: h, payload: { id: '5', txId: 'c'.repeat(64) } })).statusCode).toBe(404);
+  });
+});

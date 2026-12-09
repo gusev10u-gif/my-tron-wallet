@@ -14,6 +14,7 @@ export interface BiometricManagerApi {
   isBiometricAvailable: boolean;
   isAccessGranted: boolean;
   isBiometricTokenSaved: boolean;
+  biometricType?: 'finger' | 'face' | 'unknown';
   init(cb?: () => void): void;
   requestAccess(params: { reason?: string }, cb?: (granted: boolean) => void): void;
   authenticate(params: { reason?: string }, cb?: (ok: boolean, token?: string) => void): void;

@@ -1,40 +1,43 @@
-/* Дизайн «Воздух»: белый фон, крупные тонкие цифры, контурные кнопки. Дневная и ночная тема. */
+/* Дизайн «Графит»: крупные тонкие цифры, контурные кнопки, оранжевый акцент как у иконки бота.
+   Ночная тема — чёрная с оранжевым свечением, дневная — белая с теми же акцентами. */
 :root, [data-theme="light"] {
   --bg: #ffffff;
   --surface: #ffffff;
-  --surface2: #f4f5f7;
-  --text: #0b0b0c;
-  --hint: #9a9aa0;
-  --line: #ececef;
-  --line2: #dcdce0;
-  --accent: #2f7fd8;
-  --accent-soft: #eef5fd;
-  --accent-text: #ffffff;
-  --link: #2f7fd8;
+  --surface2: #f3f3f3;
+  --text: #121212;
+  --hint: #8a8a8a;
+  --line: #ececec;
+  --line2: #d9d9d9;
+  --accent: #ff7a1a;
+  --accent-soft: #fff1e6;
+  --accent-text: #0b0b0b;
+  --link: #d95a00;
   --ok: #1aa64b;
-  --warn-bg: #fff6dc;
+  --warn-bg: #fff4dc;
   --danger: #e5484d;
   --danger-bg: #fdecec;
-  --info-bg: #eef5fd;
+  --info-bg: #fff5ec;
+  --glow: rgba(255, 122, 26, .18);
   color-scheme: light;
 }
 [data-theme="dark"] {
-  --bg: #000000;
-  --surface: #000000;
-  --surface2: #161618;
-  --text: #f5f5f7;
-  --hint: #8d8d93;
-  --line: #2a2a2d;
-  --line2: #3a3a3d;
-  --accent: #4a94f8;
-  --accent-soft: #14202f;
-  --accent-text: #ffffff;
-  --link: #6aa8ff;
+  --bg: #0b0b0b;
+  --surface: #141414;
+  --surface2: #1d1d1d;
+  --text: #f4f4f4;
+  --hint: #8a8a8a;
+  --line: #242424;
+  --line2: #333333;
+  --accent: #ff7a1a;
+  --accent-soft: #2a1a0e;
+  --accent-text: #0b0b0b;
+  --link: #ff8f3d;
   --ok: #3ddc84;
-  --warn-bg: #2e2610;
+  --warn-bg: #2b2210;
   --danger: #ff6961;
-  --danger-bg: #301617;
-  --info-bg: #14202f;
+  --danger-bg: #2e1515;
+  --info-bg: #1d1712;
+  --glow: rgba(255, 122, 26, .28);
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -77,12 +80,12 @@ label.check input { width: 20px; height: 20px; }
 .hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding-bottom: 6px; }
 .hero .label { display: none; }
 .hero .amount { font-size: 72px; font-weight: 300; letter-spacing: -3px; line-height: 1; margin-top: 26px; }
-.hero .amount .frac { color: var(--hint); }
+.hero .amount .frac { color: var(--accent); }
 .hero .sub { color: var(--hint); font-size: 15px; margin-top: 6px; }
 .actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-self: stretch; margin-top: 22px; }
 .actions button { background: none; color: var(--text); min-height: 0; padding: 0; font-size: 12px; font-weight: 500; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.actions button .circle { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid var(--line2); display: flex; align-items: center; justify-content: center; }
-.actions button svg { stroke: var(--text); stroke-width: 1.8; }
+.actions button .circle { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid var(--accent); box-shadow: 0 0 18px var(--glow); display: flex; align-items: center; justify-content: center; }
+.actions button svg { stroke: var(--accent); stroke-width: 1.8; }
 .txicon { width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-weight: 700; flex: none; }
 
 /* PIN */
@@ -156,3 +159,6 @@ label.check input { width: 20px; height: 20px; }
 .trx-meter { height: 6px; border-radius: 3px; background: var(--surface2); overflow: hidden; margin-top: 8px; }
 .trx-meter i { display: block; height: 100%; background: var(--ok); border-radius: 3px; }
 .trx-meter.low i { background: var(--danger); }
+.keypad button.biokey { color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.eye { color: var(--hint) !important; }
+.rub { color: var(--hint); font-size: 15px; }

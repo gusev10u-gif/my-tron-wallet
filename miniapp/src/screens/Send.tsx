@@ -4,10 +4,12 @@ import { findSimilar } from '../lib/poison';
 import { PeerRow, useRecentPeers } from './People';
 import { fmt, parseUsdt } from '../lib/money';
 import { buildSignedTransfer, isTronAddress } from '../lib/wallet';
-import { planTransfers, tronscanLink, type PlannedTransfer } from '../lib/sendplan';
+import { NO_TEST_UP_TO_RAW, planTransfers, tronscanLink, type PlannedTransfer } from '../lib/sendplan';
 import { useWallet } from '../wallet-context';
 import { Addr, Banner, PinPad, Top, confirmMsg, copy, hashQuery, navigate } from '../ui';
 import { haptic, tg } from '../lib/telegram';
+import { bioEnabled, bioLabel, pinByBio } from '../lib/biometric';
+import { rub, useRubRate } from '../lib/rate';
 
 type Step = 'form' | 'confirm' | 'pin' | 'run';
 type StageState = 'wait' | 'rent' | 'sign' | 'sent' | 'confirmed' | 'failed';
@@ -52,9 +54,9 @@ export function Send() {
   const [balanceRaw, setBalanceRaw] = useState<bigint | null>(null);
   const [bal, setBal] = useState<Balance | null>(null);
   const [feeMode, setFeeMode] = useState<FeeMode>('rent');
-  const [limitUsdt, setLimitUsdt] = useState(w.state.transferLimitUsdt);
-  /** Дополнительная проверка: последние 6 символов адреса, набранные вручную */
-  const [tail6, setTail6] = useState('');
+  const [bio, setBio] = useState(false);
+  const rate = useRubRate();
+  useEffect(() => { void bioEnabled().then(setBio); }, []);
   const [newName, setNewName] = useState('');
   const [contactSaved, setContactSaved] = useState(false);
   const [pc, setPc] = useState<Precheck | null>(null);
@@ -84,6 +86,12 @@ export function Send() {
     }
   };
   const [copied, setCopied] = useState<'auto' | 'manual' | 'no' | null>(null);
+  /** Ссылка на перевод ушла собеседнику в Telegram: '' — не отправляли, 'sending', 'sent' или текст ошибки */
+  const [linkSent, setLinkSent] = useState<string>('');
+  const sendLink = (p: Peer, txId: string, testTxId?: string) => {
+    setLinkSent('sending');
+    api.tgSendTxLink(p.id, txId, testTxId).then(() => setLinkSent('sent')).catch((e) => setLinkSent((e as Error).message));
+  };
   const keyRef = useRef<{ privateKey: string; address: string } | null>(null);
   const { peers } = useRecentPeers();
   const [peer, setPeer] = useState<Peer | null>(() => {
@@ -133,7 +141,7 @@ export function Send() {
   useEffect(() => {
     api.contacts().then(setContacts).catch(() => undefined);
     api.balance().then((b) => { setBal(b); setBalanceRaw(BigInt(b.usdtRaw)); }).catch(() => undefined);
-    api.settings().then((s) => { setFeeMode(s.feeMode); setLimitUsdt(s.transferLimitUsdt); }).catch(() => undefined);
+    api.settings().then((s) => setFeeMode(s.feeMode)).catch(() => undefined);
     return () => { keyRef.current = null; };
   }, []);
 
@@ -143,16 +151,11 @@ export function Send() {
   const toValid = isTronAddress(dest);
   const usdtContract = w.state.usdtContract;
   const plan = amountRaw && amountRaw > 0n ? planTransfers(amountRaw) : [];
-  const limitRaw = BigInt(Math.round(limitUsdt * 1e6));
   const similar = toValid ? findSimilar(dest, contacts) : null;
   const useRent = feeMode === 'rent' && pc?.rentFeeSun != null;
   const feePer = pc ? (useRent ? pc.rentFeeSun! : pc.feeSun) : 0;
-  /** Почему нужна дополнительная проверка (пусто — не нужна) */
-  const extraReasons = pc && amountRaw ? [
-    ...(amountRaw > limitRaw ? [`сумма больше лимита ${limitUsdt} USDT`] : []),
-    ...(!pc.trusted ? ['адреса нет в белом списке'] : []),
-  ] : [];
-  const extraOk = extraReasons.length === 0 || tail6.trim() === dest.slice(-6);
+  /** Галочка «Адрес проверен»: только для сумм больше 10 000 USDT и не для проверенных контактов ★ */
+  const needCheck = !!pc && !!amountRaw && amountRaw > NO_TEST_UP_TO_RAW && !pc.trusted;
 
   const scan = () => {
     tg?.showScanQrPopup?.({ text: 'Наведите на QR-код адреса' }, (text) => {
@@ -170,8 +173,7 @@ export function Send() {
     try {
       const r = await api.precheck(dest, amountRaw);
       setPc(r);
-      setNewAddrOk(!r.newRecipient);
-      setTail6('');
+      setNewAddrOk(false);
       setStep('confirm');
     } catch (e) {
       setErr((e as Error).message);
@@ -240,6 +242,7 @@ export function Send() {
     clearPendingRest();
     haptic('success');
     const link = tronscanLink(w.state.explorerTx, lastTx);
+    if (peer) sendLink(peer, lastTx, list.find((s) => s.kind === 'test')?.txId);
     setCopied((await copy(link)) ? 'auto' : 'no');
   };
 
@@ -285,7 +288,8 @@ export function Send() {
   if (step === 'pin')
     return (
       <div>
-        <PinPad title="Введите PIN" hint={stages.length ? 'Повторить отправку остатка' : `Подписать ${plan.length === 2 ? '2 перевода' : 'перевод'} на ${fmt(amountRaw ?? 0n)} USDT`} error={pinErr} busy={busy} onDone={onPin} />
+        <PinPad title="Введите PIN" hint={stages.length ? 'Повторить отправку остатка' : `Подписать ${plan.length === 2 ? '2 перевода' : 'перевод'} на ${fmt(amountRaw ?? 0n)} USDT`} error={pinErr} busy={busy} onDone={onPin}
+          onBiometric={bio ? async () => { const p = await pinByBio('Подписать перевод'); if (p) await onPin(p); } : undefined} bioLabel={bioLabel()} />
         <button className="link" onClick={() => setStep(stages.length ? 'run' : 'confirm')}>Отмена</button>
       </div>
     );
@@ -334,6 +338,13 @@ export function Send() {
               {copied === 'auto' ? 'Ссылка на итоговую транзакцию в Tronscan скопирована.' : copied === 'manual' ? 'Скопировано.' : 'Скопируйте ссылку на итоговую транзакцию:'}
               <div className="mono" style={{ fontSize: 12, marginTop: 6 }}>{tronscanLink(w.state.explorerTx, last.txId)}</div>
             </Banner>
+            {peer && linkSent === 'sending' && <Banner kind="info">Отправляю ссылку {peer.name} в Telegram…</Banner>}
+            {peer && linkSent === 'sent' && <Banner kind="info">✓ Ссылка на перевод отправлена {peer.name} в Telegram.</Banner>}
+            {peer && linkSent && linkSent !== 'sent' && linkSent !== 'sending' && (
+              <Banner kind="warn">Не удалось отправить ссылку {peer.name}: {linkSent}
+                <button className="secondary" style={{ marginTop: 8 }} onClick={() => sendLink(peer, last.txId!, stages.find((s) => s.kind === 'test')?.txId)}>Отправить ещё раз</button>
+              </Banner>
+            )}
             {copied !== 'auto' && (
               <button onClick={async () => setCopied((await copy(tronscanLink(w.state.explorerTx, last.txId!))) ? 'manual' : 'no')}>Скопировать ссылку</button>
             )}
@@ -382,6 +393,7 @@ export function Send() {
           <p style={{ fontSize: 17 }}><Addr a={dest} /></p>
           <div className="hint">Сумма</div>
           <div className="big">{fmt(amountRaw)} <span style={{ fontSize: 18 }}>USDT</span></div>
+          {rate != null && <div className="rub">{rub(amountRaw, rate)}</div>}
         </div>
         <div className="card">
           {plan.map((p, i) => (
@@ -390,6 +402,7 @@ export function Send() {
             </div>
           ))}
           {n === 2 && <p className="hint">Остаток уйдёт только после вашего подтверждения кнопкой, когда получатель скажет, что тест пришёл.</p>}
+          {peer && <p className="hint">После перевода {peer.name} сразу получит от вас в Telegram сумму и ссылку на Tronscan.</p>}
           {n === 2 && peer && <p className="hint">После теста {peer.name} получит от вас в Telegram: «Проверь тест {fmt(plan[0]!.amountRaw).replace(/\.00$/, '')} USDT».</p>}
         </div>
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -421,25 +434,16 @@ export function Send() {
             <div>Сейчас: <Addr a={dest} /></div>
           </Banner>
         )}
-        {extraReasons.length > 0 && (
-          <div className="card">
-            <b>Дополнительная проверка</b>
-            <p className="hint" style={{ margin: '4px 0 8px' }}>Нужна, потому что {extraReasons.join(' и ')}. Сверьте адрес с источником и наберите вручную его последние 6 символов.</p>
-            <input className="mono" maxLength={6} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="Последние 6 символов" value={tail6} onChange={(e) => setTail6(e.target.value.trim())} />
-            {tail6.length === 6 && !extraOk && <p className="err" style={{ marginTop: 6 }}>Не совпадает с адресом получателя</p>}
-            {extraOk && <p className="hint" style={{ marginTop: 6, color: 'var(--ok)' }}>Совпадает ✓</p>}
-          </div>
-        )}
         {!pc.recipientActivated && <Banner kind="warn">У получателя ещё нет USDT, первый перевод будет дороже.</Banner>}
         {!enoughTrx && <Banner kind="danger">Не хватает TRX на {n === 2 ? 'оба перевода' : 'комиссию'}. Пополните TRX на свой адрес.</Banner>}
         {!pc.enoughUsdt && <Banner kind="danger">Не хватает USDT.</Banner>}
-        {pc.newRecipient && (
+        {needCheck && (
           <Banner kind="warn">
-            <b>Вы ещё не отправляли на этот адрес.</b> Сверьте первые и последние 6 символов с источником.
+            Сумма больше 10 000 USDT{pc.newRecipient ? ', и на этот адрес вы ещё не отправляли' : ''}. Сверьте адрес с источником.
             <label className="check"><input type="checkbox" checked={newAddrOk} onChange={(e) => setNewAddrOk(e.target.checked)} /> Адрес проверен</label>
           </Banner>
         )}
-        <button disabled={!enoughTrx || !pc.enoughUsdt || !newAddrOk || !extraOk} onClick={() => { setPinErr(''); setStages([]); setNotice(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
+        <button disabled={!enoughTrx || !pc.enoughUsdt || (needCheck && !newAddrOk)} onClick={() => { setPinErr(''); setStages([]); setNotice(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
         <button className="link" onClick={() => setStep('form')}>Изменить</button>
       </div>
     );
@@ -488,6 +492,7 @@ export function Send() {
         <input style={{ flex: 4 }} inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} />
         <button className="secondary" style={{ flex: 1 }} disabled={balanceRaw === null} onClick={() => balanceRaw !== null && setAmount(fmt(balanceRaw, 0).replace(/\s/g, ''))}>Всё</button>
       </div>
+      {amountRaw !== null && amountRaw > 0n && rate != null && <p className="hint">{rub(amountRaw, rate)} по курсу {rate.toLocaleString('ru-RU')} ₽</p>}
       {balanceRaw !== null && <p className="hint">Доступно: {fmt(balanceRaw)} USDT</p>}
       {amount && amountRaw === null && <p className="err">Неверная сумма (не больше 6 знаков после точки)</p>}
       {bal && plan.length > 0 && (() => {
@@ -503,7 +508,8 @@ export function Send() {
           </div>
         );
       })()}
-      {plan.length === 2 && <p className="hint">Сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, остаток {fmt(plan[1]!.amountRaw)} USDT — только когда вы подтвердите кнопкой. </p>}
+      {plan.length === 1 && amountRaw !== null && amountRaw > 11_000_000n && <p className="hint">До 10 000 USDT перевод уходит одним платежом, без теста.</p>}
+      {plan.length === 2 && <p className="hint">Больше 10 000 USDT: сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, остаток {fmt(plan[1]!.amountRaw)} USDT — только когда вы подтвердите кнопкой. </p>}
       {err && <Banner kind="danger">{err}</Banner>}
       <p />
       <button disabled={!toValid || !amountRaw || busy} onClick={review}>{busy ? 'Проверяю…' : 'Дальше'}</button>

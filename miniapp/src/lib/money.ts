@@ -5,7 +5,7 @@ export function parseUsdt(s: string): bigint {
   return BigInt(i!) * 1_000_000n + BigInt(f.padEnd(6, '0') || '0');
 }
 
-export function fmt(raw: bigint | string | number, minFrac = 2): string {
+export function fmt(raw: bigint | string | number, minFrac = 0): string {
   const v = BigInt(raw);
   const int = v / 1_000_000n;
   let frac = (v % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');

@@ -10,8 +10,8 @@ const resolve = (m: ThemeMode): 'light' | 'dark' =>
 export function applyTheme(m: ThemeMode = getThemeMode()) {
   const t = resolve(m);
   document.documentElement.dataset.theme = t;
-  const bg = t === 'dark' ? '#000000' : '#f1f2f6';
-  const head = t === 'dark' ? '#1c1c1e' : '#ffffff';
+  const bg = t === 'dark' ? '#0b0b0b' : '#ffffff';
+  const head = bg;
   try { tg?.setBackgroundColor?.(bg); tg?.setHeaderColor?.(head); } catch { /* старые клиенты */ }
 }
 
