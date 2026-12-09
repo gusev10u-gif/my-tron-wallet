@@ -4,7 +4,7 @@ import { findSimilar } from '../lib/poison';
 import { PeerRow, useRecentPeers } from './People';
 import { fmt, parseUsdt } from '../lib/money';
 import { buildSignedTransfer, isTronAddress } from '../lib/wallet';
-import { planTransfers, tronscanLink, type PlannedTransfer } from '../lib/sendplan';
+import { NO_TEST_UP_TO_RAW, planTransfers, tronscanLink, type PlannedTransfer } from '../lib/sendplan';
 import { useWallet } from '../wallet-context';
 import { Addr, Banner, PinPad, Top, confirmMsg, copy, hashQuery, navigate } from '../ui';
 import { haptic, tg } from '../lib/telegram';
@@ -54,12 +54,9 @@ export function Send() {
   const [balanceRaw, setBalanceRaw] = useState<bigint | null>(null);
   const [bal, setBal] = useState<Balance | null>(null);
   const [feeMode, setFeeMode] = useState<FeeMode>('rent');
-  const [limitUsdt, setLimitUsdt] = useState(w.state.transferLimitUsdt);
   const [bio, setBio] = useState(false);
   const rate = useRubRate();
   useEffect(() => { void bioEnabled().then(setBio); }, []);
-  /** Дополнительная проверка: последние 6 символов адреса, набранные вручную */
-  const [tail6, setTail6] = useState('');
   const [newName, setNewName] = useState('');
   const [contactSaved, setContactSaved] = useState(false);
   const [pc, setPc] = useState<Precheck | null>(null);
@@ -138,7 +135,7 @@ export function Send() {
   useEffect(() => {
     api.contacts().then(setContacts).catch(() => undefined);
     api.balance().then((b) => { setBal(b); setBalanceRaw(BigInt(b.usdtRaw)); }).catch(() => undefined);
-    api.settings().then((s) => { setFeeMode(s.feeMode); setLimitUsdt(s.transferLimitUsdt); }).catch(() => undefined);
+    api.settings().then((s) => setFeeMode(s.feeMode)).catch(() => undefined);
     return () => { keyRef.current = null; };
   }, []);
 
@@ -148,16 +145,11 @@ export function Send() {
   const toValid = isTronAddress(dest);
   const usdtContract = w.state.usdtContract;
   const plan = amountRaw && amountRaw > 0n ? planTransfers(amountRaw) : [];
-  const limitRaw = BigInt(Math.round(limitUsdt * 1e6));
   const similar = toValid ? findSimilar(dest, contacts) : null;
   const useRent = feeMode === 'rent' && pc?.rentFeeSun != null;
   const feePer = pc ? (useRent ? pc.rentFeeSun! : pc.feeSun) : 0;
-  /** Почему нужна дополнительная проверка (пусто — не нужна) */
-  const extraReasons = pc && amountRaw ? [
-    ...(amountRaw > limitRaw ? [`сумма больше лимита ${limitUsdt} USDT`] : []),
-    ...(!pc.trusted ? ['адреса нет в белом списке'] : []),
-  ] : [];
-  const extraOk = extraReasons.length === 0 || tail6.trim() === dest.slice(-6);
+  /** Галочка «Адрес проверен»: только для сумм больше 10 000 USDT и не для проверенных контактов ★ */
+  const needCheck = !!pc && !!amountRaw && amountRaw > NO_TEST_UP_TO_RAW && !pc.trusted;
 
   const scan = () => {
     tg?.showScanQrPopup?.({ text: 'Наведите на QR-код адреса' }, (text) => {
@@ -175,8 +167,7 @@ export function Send() {
     try {
       const r = await api.precheck(dest, amountRaw);
       setPc(r);
-      setNewAddrOk(!r.newRecipient);
-      setTail6('');
+      setNewAddrOk(false);
       setStep('confirm');
     } catch (e) {
       setErr((e as Error).message);
@@ -428,25 +419,16 @@ export function Send() {
             <div>Сейчас: <Addr a={dest} /></div>
           </Banner>
         )}
-        {extraReasons.length > 0 && (
-          <div className="card">
-            <b>Дополнительная проверка</b>
-            <p className="hint" style={{ margin: '4px 0 8px' }}>Нужна, потому что {extraReasons.join(' и ')}. Сверьте адрес с источником и наберите вручную его последние 6 символов.</p>
-            <input className="mono" maxLength={6} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="Последние 6 символов" value={tail6} onChange={(e) => setTail6(e.target.value.trim())} />
-            {tail6.length === 6 && !extraOk && <p className="err" style={{ marginTop: 6 }}>Не совпадает с адресом получателя</p>}
-            {extraOk && <p className="hint" style={{ marginTop: 6, color: 'var(--ok)' }}>Совпадает ✓</p>}
-          </div>
-        )}
         {!pc.recipientActivated && <Banner kind="warn">У получателя ещё нет USDT, первый перевод будет дороже.</Banner>}
         {!enoughTrx && <Banner kind="danger">Не хватает TRX на {n === 2 ? 'оба перевода' : 'комиссию'}. Пополните TRX на свой адрес.</Banner>}
         {!pc.enoughUsdt && <Banner kind="danger">Не хватает USDT.</Banner>}
-        {pc.newRecipient && (
+        {needCheck && (
           <Banner kind="warn">
-            <b>Вы ещё не отправляли на этот адрес.</b> Сверьте первые и последние 6 символов с источником.
+            Сумма больше 10 000 USDT{pc.newRecipient ? ', и на этот адрес вы ещё не отправляли' : ''}. Сверьте адрес с источником.
             <label className="check"><input type="checkbox" checked={newAddrOk} onChange={(e) => setNewAddrOk(e.target.checked)} /> Адрес проверен</label>
           </Banner>
         )}
-        <button disabled={!enoughTrx || !pc.enoughUsdt || !newAddrOk || !extraOk} onClick={() => { setPinErr(''); setStages([]); setNotice(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
+        <button disabled={!enoughTrx || !pc.enoughUsdt || (needCheck && !newAddrOk)} onClick={() => { setPinErr(''); setStages([]); setNotice(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
         <button className="link" onClick={() => setStep('form')}>Изменить</button>
       </div>
     );

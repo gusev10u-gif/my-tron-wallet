@@ -56,7 +56,7 @@ const RENT_FEE = 2_800_000; // 2.8 TRX за перевод с арендой
 const BURN_FEE = 6_900_000;
 const suggest: Record<string, Suggestion[]> = {
   '101': [{ address: A[0]!, amount: '1500', messageId: 501, date: now - 2 * H, fromMe: false, snippet: 'Кидай на TKTmDq… 1500', contactName: 'Алексей', sentBefore: true }],
-  '102': [{ address: A[1]!, amount: '320.50', messageId: 502, date: now - 5 * H, fromMe: false, snippet: 'Мой адрес TN9bP1…', contactName: null, sentBefore: false }],
+  '102': [{ address: A[1]!, amount: '10500', messageId: 502, date: now - 5 * H, fromMe: false, snippet: 'Мой адрес TN9bP1…', contactName: null, sentBefore: false }],
   '103': [],
   '104': [{ address: FAKE, amount: '900', messageId: 503, date: now - D, fromMe: false, snippet: 'Новый адрес для оплаты', contactName: null, sentBefore: false }],
   '105': [{ address: A[2]!, amount: '12000', messageId: 504, date: now - 3 * H, fromMe: true, snippet: 'Отправлю 12000 на TPkpJv…', contactName: 'Поставщик', sentBefore: true }],
