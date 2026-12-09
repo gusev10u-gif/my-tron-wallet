@@ -93,7 +93,7 @@ export class Watcher {
         const from = name ? `${name} (${shortAddr(counterparty)})` : shortAddr(counterparty);
         const text = suspicious
           ? `⚠️ Подозрительный входящий перевод ${formatUsdt(amount)} USDT от ${from}.\nАдрес похож на один из ваших — это может быть подмена адреса. Не копируйте его из истории.`
-          : `⬇️ Получено ${formatUsdt(amount)} USDT\nОт: ${from}`;
+          : `⬇️ Получено ${formatUsdt(amount)} USDT\nОт: ${from}${await this.balanceLine(address)}`;
         await this.d.notify(text, { txHash: t.transaction_id });
       }
     }
@@ -101,6 +101,16 @@ export class Watcher {
     if (transfers.length) store.setSetting(cursorKey, String(maxTs + 1));
     else if (initial) store.setSetting(cursorKey, '0');
     return added;
+  }
+
+  /** «Баланс: …» для уведомления о входящем; если сеть не ответила, строку просто не пишем. */
+  private async balanceLine(address: string): Promise<string> {
+    try {
+      const acc = await this.d.tron.getAccount(address, this.d.usdtContract);
+      return `\nБаланс: ${formatUsdt(acc.usdtRaw)} USDT`;
+    } catch {
+      return '';
+    }
   }
 
   private async fillOutgoingDetails(hash: string) {

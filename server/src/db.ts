@@ -26,6 +26,10 @@ export interface TxRow {
 export interface Contact {
   address: string;
   name: string;
+  /** Метка: «Поставщик», «Клиент»… */
+  label: string | null;
+  /** В белом списке: перевод без дополнительной проверки */
+  trusted: boolean;
   created_at: number;
 }
 
@@ -59,6 +63,9 @@ const MIGRATIONS: string[] = [
    );`,
   // v2: откуда взят адрес получателя (сообщение в Telegram), JSON
   `ALTER TABLE transactions ADD COLUMN tg_source TEXT;`,
+  // v3: метки контактов и белый список
+  `ALTER TABLE contacts ADD COLUMN label TEXT;
+   ALTER TABLE contacts ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export class Store {
@@ -201,12 +208,34 @@ export class Store {
 
   // ---- contacts ----
   listContacts(): Contact[] {
-    return this.db.prepare('SELECT * FROM contacts ORDER BY name COLLATE NOCASE').all() as unknown as Contact[];
+    const rows = this.db.prepare('SELECT * FROM contacts ORDER BY name COLLATE NOCASE').all() as unknown as Array<Omit<Contact, 'trusted'> & { trusted: number }>;
+    return rows.map((r) => ({ address: r.address, name: r.name, label: r.label ?? null, trusted: !!r.trusted, created_at: r.created_at }));
   }
-  upsertContact(address: string, name: string) {
+  /** Создать или обновить контакт. Не переданные метка и отметка «доверенный» остаются прежними. */
+  upsertContact(address: string, name: string, extra: { label?: string | null; trusted?: boolean } = {}) {
+    const cur = this.db.prepare('SELECT label, trusted FROM contacts WHERE address = ?').get(address) as { label: string | null; trusted: number } | undefined;
+    const label = extra.label !== undefined ? extra.label : (cur?.label ?? null);
+    const trusted = extra.trusted !== undefined ? (extra.trusted ? 1 : 0) : (cur?.trusted ?? 0);
     this.db
-      .prepare('INSERT INTO contacts (address, name, created_at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET name = excluded.name')
-      .run(address, name, Date.now());
+      .prepare(
+        `INSERT INTO contacts (address, name, label, trusted, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(address) DO UPDATE SET name = excluded.name, label = excluded.label, trusted = excluded.trusted`,
+      )
+      .run(address, name, label, trusted, Date.now());
+  }
+  isTrusted(address: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM contacts WHERE address = ? AND trusted = 1').get(address);
+  }
+  /** Известные адреса с именами: контакты и те, на которые уже отправляли. Для поиска похожих. */
+  knownAddresses(): Array<{ address: string; name: string | null }> {
+    const rows = this.db
+      .prepare(
+        `SELECT c.address AS address, c.name AS name FROM contacts c
+         UNION SELECT t.counterparty AS address, NULL AS name FROM transactions t
+           WHERE t.direction = 'out' AND t.status = 'confirmed' AND t.counterparty NOT IN (SELECT address FROM contacts)`,
+      )
+      .all() as Array<{ address: string; name: string | null }>;
+    return rows;
   }
   deleteContact(address: string) {
     this.db.prepare('DELETE FROM contacts WHERE address = ?').run(address);

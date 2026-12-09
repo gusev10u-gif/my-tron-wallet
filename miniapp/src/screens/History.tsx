@@ -7,7 +7,7 @@ import { tg } from '../lib/telegram';
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
 
-export function TxItem({ t, onOpen }: { t: Tx; onOpen?: (t: Tx) => void }) {
+export function TxItem({ t, onOpen, hide }: { t: Tx; onOpen?: (t: Tx) => void; hide?: boolean }) {
   const d = new Date(t.time);
   return (
     <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default', alignItems: 'center' }}>
@@ -21,7 +21,7 @@ export function TxItem({ t, onOpen }: { t: Tx; onOpen?: (t: Tx) => void }) {
         </div>
       </div>
       <div className={`amt ${t.direction}`} style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
-        {t.direction === 'in' ? '+' : '−'}{fmt(t.amountRaw)}
+        {t.direction === 'in' ? '+' : '−'}{hide ? '•••' : fmt(t.amountRaw)}
       </div>
     </div>
   );

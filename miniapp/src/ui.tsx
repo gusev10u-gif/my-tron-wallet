@@ -59,7 +59,7 @@ export async function copy(text: string) {
   }
 }
 
-export function PinPad({ title, hint, onDone, error, busy }: { title: string; hint?: string; onDone: (pin: string) => void; error?: string; busy?: boolean }) {
+export function PinPad({ title, hint, onDone, error, busy, onBiometric, bioLabel }: { title: string; hint?: string; onDone: (pin: string) => void; error?: string; busy?: boolean; onBiometric?: () => void; bioLabel?: string }) {
   const [pin, setPin] = useState('');
   useEffect(() => {
     if (error) setPin('');
@@ -84,7 +84,11 @@ export function PinPad({ title, hint, onDone, error, busy }: { title: string; hi
       </div>
       <div className="keypad">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => <button key={d} onClick={() => press(d)}>{d}</button>)}
-        <span />
+        {onBiometric ? (
+          <button aria-label={bioLabel ?? 'Face ID'} onClick={onBiometric} className="biokey">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9v1M15 9v1M12 9v4h-1M9 16a4 4 0 0 0 6 0" /></svg>
+          </button>
+        ) : <span />}
         <button onClick={() => press('0')}>0</button>
         <button aria-label="Стереть" onClick={() => setPin(pin.slice(0, -1))}>⌫</button>
       </div>
