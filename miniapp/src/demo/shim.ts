@@ -175,6 +175,15 @@ async function route(method: string, url: URL, body: any): Promise<R> {
   if (p === '/tg/recent') return { body: peers };
   if (p.startsWith('/tg/suggest/')) return { body: suggest[p.split('/').pop()!] ?? [], delay: 700 };
   if (p === '/tg/test-notice') return { body: { ok: true, text: 'Проверь тест 11 USDT' }, delay: 500 };
+  if (p === '/tg/tx-link') {
+    const t = txs.find((x) => x.hash === body.txId);
+    const peer = peers.find((x) => x.id === body.id);
+    const all = txs.filter((x) => x.direction === 'out' && x.counterparty === t?.counterparty && Date.now() - x.time < 15 * 60_000);
+    const total = all.reduce((s, x) => s + BigInt(x.amountRaw), 0n);
+    const text = `Отправил ${fmtU(total)} USDT\nhttps://tronscan.org/#/transaction/${body.txId}`;
+    setTimeout(() => bot(`Сообщение ушло ${peer?.name ?? ''} от вашего имени:\n\n${text}`), 400);
+    return { body: { ok: true, text }, delay: 600 };
+  }
   if (p === '/tg/send-address') return { body: { ok: true }, delay: 500 };
   if (p === '/broadcast') {
     const raw = body.tx.raw_data?.contract?.[0]?.parameter?.value?.data as string | undefined;

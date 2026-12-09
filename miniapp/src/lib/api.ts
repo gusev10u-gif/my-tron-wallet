@@ -82,6 +82,8 @@ export const api = {
   tgSuggest: (id: string) => call<Suggestion[]>('GET', `/tg/suggest/${id}`),
   tgForwardSource: (hash: string) => call<{ ok: true }>('POST', `/transactions/${hash}/tg-forward`),
   tgTestNotice: (id: string, txId: string) => call<{ ok: true; text: string }>('POST', '/tg/test-notice', { id, txId }),
+  /** Сообщение собеседнику после перевода: сумма и ссылка Tronscan на итоговую транзакцию. Текст собирает сервер. */
+  tgSendTxLink: (id: string, txId: string) => call<{ ok: true; text: string }>('POST', '/tg/tx-link', { id, txId }),
   tgSendAddress: (id: string) => call<{ ok: true }>('POST', '/tg/send-address', { id }),
   txStatus: (hash: string) => call<{ status: 'pending' | 'confirmed' | 'failed'; failReason?: string | null; feeSun?: number | null }>('GET', `/tx-status/${hash}`),
   broadcast: (tx: SignedTx, source?: { peerId: string; messageId: number }) => call<{ txID: string }>('POST', '/broadcast', { tx, source }),

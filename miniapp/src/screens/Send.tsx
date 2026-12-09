@@ -86,6 +86,12 @@ export function Send() {
     }
   };
   const [copied, setCopied] = useState<'auto' | 'manual' | 'no' | null>(null);
+  /** Ссылка на перевод ушла собеседнику в Telegram: '' — не отправляли, 'sending', 'sent' или текст ошибки */
+  const [linkSent, setLinkSent] = useState<string>('');
+  const sendLink = (p: Peer, txId: string) => {
+    setLinkSent('sending');
+    api.tgSendTxLink(p.id, txId).then(() => setLinkSent('sent')).catch((e) => setLinkSent((e as Error).message));
+  };
   const keyRef = useRef<{ privateKey: string; address: string } | null>(null);
   const { peers } = useRecentPeers();
   const [peer, setPeer] = useState<Peer | null>(() => {
@@ -236,6 +242,7 @@ export function Send() {
     clearPendingRest();
     haptic('success');
     const link = tronscanLink(w.state.explorerTx, lastTx);
+    if (peer) sendLink(peer, lastTx);
     setCopied((await copy(link)) ? 'auto' : 'no');
   };
 
@@ -331,6 +338,13 @@ export function Send() {
               {copied === 'auto' ? 'Ссылка на итоговую транзакцию в Tronscan скопирована.' : copied === 'manual' ? 'Скопировано.' : 'Скопируйте ссылку на итоговую транзакцию:'}
               <div className="mono" style={{ fontSize: 12, marginTop: 6 }}>{tronscanLink(w.state.explorerTx, last.txId)}</div>
             </Banner>
+            {peer && linkSent === 'sending' && <Banner kind="info">Отправляю ссылку {peer.name} в Telegram…</Banner>}
+            {peer && linkSent === 'sent' && <Banner kind="info">✓ Ссылка на перевод отправлена {peer.name} в Telegram.</Banner>}
+            {peer && linkSent && linkSent !== 'sent' && linkSent !== 'sending' && (
+              <Banner kind="warn">Не удалось отправить ссылку {peer.name}: {linkSent}
+                <button className="secondary" style={{ marginTop: 8 }} onClick={() => sendLink(peer, last.txId!)}>Отправить ещё раз</button>
+              </Banner>
+            )}
             {copied !== 'auto' && (
               <button onClick={async () => setCopied((await copy(tronscanLink(w.state.explorerTx, last.txId!))) ? 'manual' : 'no')}>Скопировать ссылку</button>
             )}
@@ -388,6 +402,7 @@ export function Send() {
             </div>
           ))}
           {n === 2 && <p className="hint">Остаток уйдёт только после вашего подтверждения кнопкой, когда получатель скажет, что тест пришёл.</p>}
+          {peer && <p className="hint">После перевода {peer.name} сразу получит от вас в Telegram сумму и ссылку на Tronscan.</p>}
           {n === 2 && peer && <p className="hint">После теста {peer.name} получит от вас в Telegram: «Проверь тест {fmt(plan[0]!.amountRaw).replace(/\.00$/, '')} USDT».</p>}
         </div>
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
