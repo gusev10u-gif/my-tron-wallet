@@ -1,9 +1,9 @@
 /* Только для прототипа: полоса сверху и окна вместо Telegram-диалогов. */
 html body { display: flex; flex-direction: column; }
 body #root { height: auto; flex: 1; min-height: 0; width: 100%; }
-.demo-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; background: #0b0b0b; color: #f5f5f7; }
+.demo-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; font-size: 12px; background: #0b0b0b; color: #f5f5f7; }
 .demo-bar span { flex: 1; white-space: nowrap; }
-.demo-bar select { max-width: 130px; }
+.demo-bar select { max-width: 118px; }
 .demo-bar b { color: #ff7a1a; }
 .demo-bar button { width: auto; min-height: 30px; padding: 4px 10px; font-size: 12px; font-weight: 500; background: none; border: 1px solid #3a3a3d; color: #f5f5f7; }
 @media (min-width: 700px) {

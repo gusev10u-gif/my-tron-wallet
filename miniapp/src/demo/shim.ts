@@ -19,9 +19,11 @@ try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); } catch 
 
 // Каждое открытие прототипа начинается с чистого состояния (тема сохраняется).
 const theme = localStorage.getItem('theme_mode');
+const design = localStorage.getItem('demo_design');
 const fresh = sessionStorageGet('demo_fresh') === '1';
 for (const k of ['pending_rest_v1', 'pin_failures', 'address']) localStorage.removeItem(k);
 if (theme) localStorage.setItem('theme_mode', theme);
+if (design) localStorage.setItem('demo_design', design);
 function sessionStorageGet(k: string) { try { const v = sessionStorage.getItem(k); sessionStorage.removeItem(k); return v; } catch { return null; } }
 
 export const DEMO_PIN = '123456';
@@ -309,6 +311,15 @@ function panel() {
     if (v === 'trx') { trx += 100_000_000n; checkTrx(); bot('⬇️ Получено 100 TRX на комиссии'); window.dispatchEvent(new Event('wallet:refresh')); }
   };
   el.append(sim);
+  const DESIGNS: Array<[string, string]> = [['', 'Воздух (сейчас)'], ['graphite', '1. Графит'], ['orange', '2. Оранж'], ['bank', '3. Банк'], ['mono', '4. Моно'], ['night', '5. Ночь'], ['paper', '6. Бумага'], ['glass', '7. Стекло'], ['large', '8. Крупный'], ['telegram', '9. Телеграм'], ['mint', '10. Мята']];
+  const ds = document.createElement('select');
+  ds.setAttribute('aria-label', 'Дизайн');
+  ds.innerHTML = DESIGNS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  const setDesign = (v: string) => { if (v) document.documentElement.dataset.design = v; else delete document.documentElement.dataset.design; try { localStorage.setItem('demo_design', v); } catch { /* */ } };
+  ds.value = localStorage.getItem('demo_design') ?? '';
+  setDesign(ds.value);
+  ds.onchange = () => setDesign(ds.value);
+  el.insertBefore(ds, sim);
   mk('Сначала', () => { location.hash = ''; location.reload(); });
   mk('Новый', () => { try { sessionStorage.setItem('demo_fresh', '1'); } catch { /* */ } location.hash = ''; location.reload(); });
   document.body.prepend(el);

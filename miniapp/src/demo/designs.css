@@ -1,0 +1,87 @@
+/* 10 вариантов дизайна для сравнения. База — «Воздух» (styles.css), здесь только переопределения.
+   Выбранный вариант переносится в styles.css при выкладке на бой. */
+
+/* 1. Графит: ночной, оранжевый акцент как у иконки бота (в обеих темах тёмный) */
+html[data-design="graphite"], html[data-design="graphite"][data-theme] {
+  --bg: #0b0b0b; --surface: #141414; --surface2: #1d1d1d; --text: #f4f4f4; --hint: #8a8a8a; --line: #242424; --line2: #333;
+  --accent: #ff7a1a; --accent-soft: #2a1a0e; --accent-text: #0b0b0b; --link: #ff8f3d; --ok: #3ddc84; --warn-bg: #2b2210; --danger: #ff6961; --danger-bg: #2e1515; --info-bg: #1d1712; color-scheme: dark;
+}
+html[data-design="graphite"] .actions button .circle { border-color: #ff7a1a; box-shadow: 0 0 18px rgba(255,122,26,.25); }
+html[data-design="graphite"] .actions button svg { stroke: #ff7a1a; }
+html[data-design="graphite"] .hero .amount .frac { color: #ff7a1a; }
+
+/* 2. Оранж: белый, сплошные оранжевые кнопки */
+html[data-design="orange"] { --accent: #ff6a00; --accent-soft: #fff1e6; --link: #e85d00; --info-bg: #fff4ea; }
+html[data-design="orange"][data-theme="dark"] { --accent: #ff7a1a; --accent-soft: #2a1a0e; --link: #ff8f3d; --info-bg: #1f160e; }
+html[data-design="orange"] .actions button .circle { background: var(--accent); border-color: var(--accent); }
+html[data-design="orange"] .actions button svg { stroke: #fff; }
+html[data-design="orange"] .hero .amount { font-weight: 600; letter-spacing: -2px; }
+
+/* 3. Банк: баланс на цветной карте */
+html[data-design="bank"] { --bg: #f2f4f7; --surface: #ffffff; --accent: #1f5eff; --accent-soft: #e8efff; --link: #1f5eff; }
+html[data-design="bank"][data-theme="dark"] { --bg: #0d0f14; --surface: #171a21; --surface2: #20242d; --line: #262a33; --accent: #4f80ff; --accent-soft: #18213a; --link: #7ea2ff; }
+html[data-design="bank"] .hero { background: linear-gradient(135deg, #0f2a6b 0%, #1f5eff 100%); color: #fff; border-radius: 26px; padding: 18px 18px 22px; box-shadow: 0 14px 30px rgba(31,94,255,.25); }
+html[data-design="bank"] .hero .topbar h1, html[data-design="bank"] .hero .sub, html[data-design="bank"] .hero .amount .frac { color: rgba(255,255,255,.8); }
+html[data-design="bank"] .hero .addr-pill, html[data-design="bank"] .hero .iconbtn { color: #fff !important; border-color: rgba(255,255,255,.35) !important; }
+html[data-design="bank"] .hero .actions button { color: #fff; }
+html[data-design="bank"] .hero .actions button .circle { background: rgba(255,255,255,.14); border-color: transparent; }
+html[data-design="bank"] .hero .actions button svg { stroke: #fff; }
+html[data-design="bank"] .hero .amount { font-size: 60px; margin-top: 18px; }
+html[data-design="bank"] .card { border: 0; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+
+/* 4. Моно: чёрно-белый, моноширинные цифры, прямые углы */
+html[data-design="mono"] { --accent: #000; --accent-soft: #f0f0f0; --accent-text: #fff; --link: #000; --ok: #000; --info-bg: #f3f3f3; --warn-bg: #f3f3f3; }
+html[data-design="mono"][data-theme="dark"] { --accent: #fff; --accent-soft: #1a1a1a; --accent-text: #000; --link: #fff; --ok: #fff; --info-bg: #141414; --warn-bg: #141414; }
+html[data-design="mono"] #root, html[data-design="mono"] #root button, html[data-design="mono"] #root input { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+html[data-design="mono"] .hero .amount { font-weight: 400; letter-spacing: -4px; }
+html[data-design="mono"] button, html[data-design="mono"] .card, html[data-design="mono"] .banner, html[data-design="mono"] input, html[data-design="mono"] textarea, html[data-design="mono"] .actions button .circle, html[data-design="mono"] .txicon, html[data-design="mono"] .sheet, html[data-design="mono"] .addr-pill, html[data-design="mono"] .iconbtn { border-radius: 0 !important; }
+html[data-design="mono"] .card { border-width: 1.5px; border-color: var(--text); }
+html[data-design="mono"] .addr b { color: var(--text); text-decoration: underline; }
+
+/* 5. Ночь: глубокий синий, бирюзовый акцент */
+html[data-design="night"], html[data-design="night"][data-theme] {
+  --bg: #0a1426; --surface: #0f1c34; --surface2: #15264a; --text: #e9f1ff; --hint: #7f93b8; --line: #1a2b4f; --line2: #26407a;
+  --accent: #37d3c4; --accent-soft: #10303a; --accent-text: #04201d; --link: #5fe3d6; --ok: #37d3c4; --warn-bg: #2a2614; --danger: #ff7b7b; --danger-bg: #331a24; --info-bg: #10263c; color-scheme: dark;
+}
+html[data-design="night"] .hero .amount { color: #fff; text-shadow: 0 0 30px rgba(55,211,196,.25); }
+
+/* 6. Бумага: тёплый фон, цифры с засечками */
+html[data-design="paper"] { --bg: #f7f3ec; --surface: #fffdf8; --surface2: #efe8dc; --text: #2a2520; --hint: #8f857a; --line: #e6ddcf; --line2: #d8ccb9; --accent: #2a2520; --accent-soft: #efe8dc; --link: #8a5a2b; --info-bg: #f0e9dd; }
+html[data-design="paper"][data-theme="dark"] { --bg: #1b1814; --surface: #221e19; --surface2: #2c2620; --text: #efe7da; --hint: #9d9283; --line: #332c25; --line2: #453c32; --accent: #efe7da; --accent-text: #1b1814; --accent-soft: #2c2620; --link: #d9a66c; --info-bg: #2a241d; }
+html[data-design="paper"] .hero .amount, html[data-design="paper"] .big, html[data-design="paper"] .pintitle, html[data-design="paper"] h1 { font-family: 'Source Serif 4', Georgia, serif; }
+html[data-design="paper"] .hero .amount { font-weight: 400; letter-spacing: -2px; }
+
+/* 7. Стекло: цветной фон, полупрозрачные карточки */
+html[data-design="glass"] { --surface: rgba(255,255,255,.55); --surface2: rgba(255,255,255,.4); --line: rgba(255,255,255,.7); --line2: rgba(20,20,60,.15); --accent: #3b5bfd; --accent-soft: rgba(59,91,253,.12); --link: #3b5bfd; --info-bg: rgba(255,255,255,.5); --warn-bg: rgba(255,240,200,.7); --danger-bg: rgba(255,220,220,.7); }
+html[data-design="glass"][data-theme="dark"] { --surface: rgba(255,255,255,.07); --surface2: rgba(255,255,255,.1); --line: rgba(255,255,255,.12); --line2: rgba(255,255,255,.2); --accent: #7d95ff; --link: #9fb0ff; --info-bg: rgba(255,255,255,.08); --warn-bg: rgba(255,200,80,.12); --danger-bg: rgba(255,80,80,.14); }
+html[data-design="glass"] #root { background: radial-gradient(120% 60% at 0% 0%, #ffd6c2 0%, transparent 60%), radial-gradient(120% 60% at 100% 30%, #c9d6ff 0%, transparent 60%), #f4f1fb !important; }
+html[data-design="glass"][data-theme="dark"] #root { background: radial-gradient(120% 60% at 0% 0%, #3a2140 0%, transparent 60%), radial-gradient(120% 60% at 100% 30%, #142a5a 0%, transparent 60%), #0b0c14 !important; }
+html[data-design="glass"] .card, html[data-design="glass"] .banner, html[data-design="glass"] .actions button .circle { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); background-color: var(--surface); }
+
+/* 8. Крупный: максимальный контраст и большие кнопки */
+html[data-design="large"] { --hint: #555; --line2: #999; --accent: #0050c8; --link: #0050c8; }
+html[data-design="large"][data-theme="dark"] { --hint: #bbb; --line2: #777; --accent: #5aa0ff; --link: #7db4ff; }
+html[data-design="large"] body { font-size: 18px; }
+html[data-design="large"] .hint { font-size: 16px; }
+html[data-design="large"] #root button { min-height: 60px; font-size: 18px; }
+html[data-design="large"] .hero .amount { font-weight: 500; font-size: 64px; }
+html[data-design="large"] .actions { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 14px; }
+html[data-design="large"] .actions button { font-size: 15px; }
+html[data-design="large"] .actions button .circle { width: 64px; height: 64px; border-width: 2px; }
+
+/* 9. Телеграм: родные цвета Telegram, заливка в кружках */
+html[data-design="telegram"] { --bg: #f1f2f6; --surface: #ffffff; --accent: #2aabee; --accent-soft: #e5f4fd; --link: #168acd; --info-bg: #e5f4fd; }
+html[data-design="telegram"][data-theme="dark"] { --bg: #0e1621; --surface: #17212b; --surface2: #232e3c; --text: #f5f5f5; --hint: #708499; --line: #101921; --line2: #2b3a4a; --accent: #5288c1; --accent-soft: #1d2c3d; --link: #6ab3f3; --info-bg: #1d2c3d; }
+html[data-design="telegram"] .hero { background: var(--surface); border-radius: 18px; padding: 14px 14px 18px; }
+html[data-design="telegram"] .card { border: 0; }
+html[data-design="telegram"] .actions button .circle { background: var(--accent-soft); border: 0; }
+html[data-design="telegram"] .actions button svg { stroke: var(--accent); }
+html[data-design="telegram"] .hero .amount { font-weight: 600; font-size: 56px; letter-spacing: -1.5px; }
+
+/* 10. Мята: светлый, мягкие мятные акценты, крупные скругления */
+html[data-design="mint"] { --bg: #f4fbf8; --surface: #ffffff; --surface2: #e8f6f0; --line: #dcefe6; --line2: #c5e4d6; --accent: #12b886; --accent-soft: #e3f8f0; --link: #0c9b70; --info-bg: #e6f7f0; }
+html[data-design="mint"][data-theme="dark"] { --bg: #07140f; --surface: #0d1f18; --surface2: #133026; --line: #163329; --line2: #1f4636; --accent: #38d9a9; --accent-text: #05261b; --accent-soft: #10342a; --link: #63e6be; --info-bg: #10302a; }
+html[data-design="mint"] .card, html[data-design="mint"] .banner { border-radius: 24px; }
+html[data-design="mint"] .actions button .circle { background: var(--accent-soft); border-color: transparent; border-radius: 20px; }
+html[data-design="mint"] .actions button svg { stroke: var(--accent); }
+html[data-design="mint"] .hero .amount { font-weight: 200; }
