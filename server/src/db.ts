@@ -20,6 +20,7 @@ export interface TxRow {
   note: string | null;
   suspicious: number; // 0 | 1
   fail_reason: string | null;
+  tg_source?: string | null;
 }
 
 export interface Contact {
@@ -56,6 +57,8 @@ const MIGRATIONS: string[] = [
      key   TEXT PRIMARY KEY,
      value TEXT NOT NULL
    );`,
+  // v2: откуда взят адрес получателя (сообщение в Telegram), JSON
+  `ALTER TABLE transactions ADD COLUMN tg_source TEXT;`,
 ];
 
 export class Store {
@@ -138,6 +141,10 @@ export class Store {
       .run(p.status, p.block ?? null, p.fee_sun ?? null, p.energy_used ?? null, p.time ?? null, p.fail_reason ?? null, hash);
   }
 
+  setTxSource(hash: string, source: TgSource) {
+    this.db.prepare('UPDATE transactions SET tg_source = ? WHERE tx_hash = ?').run(JSON.stringify(source), hash);
+  }
+
   updateTxNotes(hash: string, p: { label?: string | null; category?: string | null; note?: string | null }): boolean {
     const cur = this.getTx(hash);
     if (!cur) return false;
@@ -152,9 +159,11 @@ export class Store {
     return true;
   }
 
-  listTx(f: { direction?: Direction; from?: number; to?: number; q?: string; limit?: number; offset?: number } = {}): TxRow[] {
+  listTx(f: { direction?: Direction; from?: number; to?: number; q?: string; uncommented?: boolean; limit?: number; offset?: number } = {}): TxRow[] {
     const where: string[] = [];
     const args: (string | number)[] = [];
+    // Без комментария: не считаем неудавшиеся и подозрительные (спам-переводы для подмены адреса).
+    if (f.uncommented) where.push("(note IS NULL OR trim(note) = '') AND status != 'failed' AND suspicious = 0");
     if (f.direction) { where.push('direction = ?'); args.push(f.direction); }
     if (f.from !== undefined) { where.push('time >= ?'); args.push(f.from); }
     if (f.to !== undefined) { where.push('time < ?'); args.push(f.to); }
@@ -206,4 +215,22 @@ export class Store {
     const r = this.db.prepare('SELECT name FROM contacts WHERE address = ?').get(address) as { name: string } | undefined;
     return r?.name ?? null;
   }
+}
+
+/** Сообщение в Telegram, из которого взят адрес получателя. */
+export interface TgSource {
+  peerId: string;
+  peerName: string;
+  username: string | null;
+  messageId: number;
+  date: number;
+  fromMe: boolean;
+  snippet: string;
+  /** Открывает именно это сообщение в приложении Telegram */
+  link: string;
+}
+
+export function parseTgSource(v: string | null | undefined): TgSource | null {
+  if (!v) return null;
+  try { return JSON.parse(v) as TgSource; } catch { return null; }
 }

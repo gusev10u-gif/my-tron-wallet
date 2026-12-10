@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react';
-import { newMnemonic, pickCheckPositions, deriveAccount } from '../lib/wallet';
+import { newMnemonic, pickCheckPositions, deriveAccount, isValidMnemonic, normalizeMnemonic } from '../lib/wallet';
 import { encryptSecret } from '../lib/crypto';
 import { saveSeedBlob, type KeyStore } from '../lib/storage';
 import { api, ApiError } from '../lib/api';
 import { Banner, PinPad, confirmMsg, Addr } from '../ui';
 import { haptic } from '../lib/telegram';
 
-type Step = 'intro' | 'show' | 'check' | 'pin1' | 'pin2' | 'saving' | 'done';
+type Step = 'restore' | 'intro' | 'show' | 'check' | 'pin1' | 'pin2' | 'saving' | 'done';
 
 export function Onboarding({ store, network, serverAddress, onDone }: { store: KeyStore; network: string; serverAddress: string | null; onDone: () => void }) {
-  const [step, setStep] = useState<Step>('intro');
+  // Кошелёк уже есть (создан на другом устройстве): по умолчанию — восстановление по сид-фразе.
+  const [step, setStep] = useState<Step>(serverAddress ? 'restore' : 'intro');
+  const [restored, setRestored] = useState(false);
+  const [phrase, setPhrase] = useState('');
   const [words, setWords] = useState<12 | 24>(12);
   const [mnemonic, setMnemonic] = useState('');
   const [pin1, setPin1] = useState('');
@@ -19,11 +22,42 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
   const positions = useMemo(() => (mnemonic ? pickCheckPositions(list.length) : []), [mnemonic]);
   const address = useMemo(() => (mnemonic ? deriveAccount(mnemonic).address : ''), [mnemonic]);
 
+  if (step === 'restore') {
+    const restore = () => {
+      setErr('');
+      const m = normalizeMnemonic(phrase);
+      if (!isValidMnemonic(m)) { setErr('Фраза не подходит: проверьте слова и их порядок (12 или 24 слова через пробел).'); return; }
+      const a = deriveAccount(m).address;
+      if (serverAddress && a !== serverAddress) {
+        setErr(`Эта фраза от другого адреса (${a.slice(0, 6)}…${a.slice(-6)}), а ваш кошелёк — ${serverAddress.slice(0, 6)}…${serverAddress.slice(-6)}.`);
+        return;
+      }
+      setPhrase('');
+      setMnemonic(m);
+      setRestored(true);
+      setStep('pin1');
+    };
+    return (
+      <div>
+        <h1>Подключить кошелёк</h1>
+        {serverAddress && <p className="hint">Ваш кошелёк <Addr a={serverAddress} /> создан на другом устройстве. Ключ хранится только там, поэтому здесь его нужно восстановить по сид-фразе, которую вы записали.</p>}
+        <textarea rows={4} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="слово1 слово2 слово3 …" value={phrase} onChange={(e) => setPhrase(e.target.value)} />
+        <p className="hint">Фраза не уходит на сервер: она шифруется вашим PIN и хранится только на этом телефоне.</p>
+        {err && <Banner kind="danger">{err}</Banner>}
+        <button disabled={!phrase.trim()} onClick={restore}>Восстановить</button>
+        <button className="link" onClick={async () => {
+          if (await confirmMsg('Создать НОВЫЙ кошелёк? У него будет другой адрес, а деньги останутся на старом. Делайте так, только если потеряли сид-фразу старого.')) { setErr(''); setStep('intro'); }
+        }}>Создать новый кошелёк вместо этого</button>
+      </div>
+    );
+  }
+
   if (step === 'intro')
     return (
       <div>
         <h1>Новый кошелёк</h1>
         {network === 'nile' && <Banner kind="info">🧪 Тестовая сеть Nile — монеты ненастоящие.</Banner>}
+        {network === 'mainnet' && <Banner kind="warn">Основная сеть TRON — здесь настоящие деньги. Это новая сид-фраза, не та, что была в тестовой сети.</Banner>}
         <p>Сейчас на этом телефоне будет создана сид-фраза — единственный ключ к деньгам.</p>
         <div className="card">
           <p>• Запишите её на бумаге и храните отдельно от телефона.</p>
@@ -88,7 +122,7 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
           setStep('saving');
           try {
             const blob = await encryptSecret(mnemonic, p);
-            await saveSeedBlob(store, blob);
+            await saveSeedBlob(store, blob, network === 'mainnet' ? 'mainnet' : 'nile');
             localStorage.setItem('address', address);
             try {
               await api.setWallet(address);
@@ -114,7 +148,7 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
   return (
     <div className="status">
       <div className="icon">✅</div>
-      <h1>Кошелёк создан</h1>
+      <h1>{restored ? 'Кошелёк подключён' : 'Кошелёк создан'}</h1>
       <p className="hint">Ключ зашифрован и лежит в защищённом хранилище телефона. На сервер ушёл только адрес.</p>
       <button onClick={onDone}>Открыть кошелёк</button>
     </div>

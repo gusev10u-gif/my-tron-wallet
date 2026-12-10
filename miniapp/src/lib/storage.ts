@@ -1,7 +1,12 @@
 import { tg } from './telegram';
 import type { EncryptedBlob } from './crypto';
 
-const SEED_KEY = 'seed_v1';
+export type Network = 'nile' | 'mainnet';
+
+/** Отдельный ключ на каждую сеть: тестовая сид-фраза никогда не используется в основной сети. */
+export function seedKey(network: Network): string {
+  return network === 'mainnet' ? 'seed_mainnet_v1' : 'seed_v1';
+}
 
 export interface KeyStore {
   kind: 'secure' | 'dev-local';
@@ -51,19 +56,20 @@ export function getKeyStore(): Promise<KeyStore | null> {
   return cached;
 }
 
-export async function loadSeedBlob(store: KeyStore): Promise<EncryptedBlob | null> {
-  const v = await store.get(SEED_KEY);
+export async function loadSeedBlob(store: KeyStore, network: Network): Promise<EncryptedBlob | null> {
+  const v = await store.get(seedKey(network));
   return v ? (JSON.parse(v) as EncryptedBlob) : null;
 }
 
-export async function saveSeedBlob(store: KeyStore, blob: EncryptedBlob) {
-  await store.set(SEED_KEY, JSON.stringify(blob));
-  const check = await store.get(SEED_KEY);
+export async function saveSeedBlob(store: KeyStore, blob: EncryptedBlob, network: Network) {
+  const key = seedKey(network);
+  await store.set(key, JSON.stringify(blob));
+  const check = await store.get(key);
   if (check !== JSON.stringify(blob)) throw new Error('Не удалось сохранить ключ в защищённое хранилище');
 }
 
-export async function removeSeed(store: KeyStore) {
-  await store.remove(SEED_KEY);
+export async function removeSeed(store: KeyStore, network: Network) {
+  await store.remove(seedKey(network));
 }
 
 // Счётчик неверных PIN (не секрет).

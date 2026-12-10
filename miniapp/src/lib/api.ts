@@ -17,7 +17,9 @@ export interface Tx {
   amount: string; amountRaw: string; feeSun: number | null; energyUsed: number | null;
   status: 'pending' | 'confirmed' | 'failed'; block: number | null;
   label: string | null; category: string | null; note: string | null; suspicious: boolean; failReason: string | null;
+  tgSource: TgSource | null;
 }
+export interface TgSource { peerId: string; peerName: string; username: string | null; messageId: number; date: number; fromMe: boolean; snippet: string; link: string }
 export interface Precheck {
   energy: number; feeSun: number; feeLimitSun: number; trxSun: string; usdtRaw: string;
   enoughTrx: boolean; enoughUsdt: boolean; newRecipient: boolean; recipientActivated: boolean; contactName: string | null;
@@ -61,9 +63,11 @@ export const api = {
   tgStatus: () => call<{ connected: boolean }>('GET', '/tg/status'),
   tgRecent: () => call<Peer[]>('GET', '/tg/recent'),
   tgSuggest: (id: string) => call<Suggestion[]>('GET', `/tg/suggest/${id}`),
+  tgForwardSource: (hash: string) => call<{ ok: true }>('POST', `/transactions/${hash}/tg-forward`),
+  tgTestNotice: (id: string, txId: string) => call<{ ok: true; text: string }>('POST', '/tg/test-notice', { id, txId }),
   tgSendAddress: (id: string) => call<{ ok: true }>('POST', '/tg/send-address', { id }),
   txStatus: (hash: string) => call<{ status: 'pending' | 'confirmed' | 'failed'; failReason?: string | null; feeSun?: number | null }>('GET', `/tx-status/${hash}`),
-  broadcast: (tx: SignedTx) => call<{ txID: string }>('POST', '/broadcast', { tx }),
+  broadcast: (tx: SignedTx, source?: { peerId: string; messageId: number }) => call<{ txID: string }>('POST', '/broadcast', { tx, source }),
   /** Файл приходит в чат с ботом: скачивание внутри Telegram WebView ненадёжно. */
   exportToChat: (format: 'csv' | 'xlsx', period: 'month' | 'year' | 'all') =>
     call<{ ok: true }>('POST', '/export/send', { format, period }),

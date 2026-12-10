@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { InputFile, webhookCallback } from 'grammy';
-import { loadConfig } from './config.js';
+import { loadConfig, dbPathFor } from './config.js';
 import { Store } from './db.js';
 import { TronClient } from './tron.js';
 import { createBot, BOT_COMMANDS } from './bot.js';
@@ -21,7 +21,8 @@ function loadDotEnv() {
 async function main() {
   loadDotEnv();
   const config = loadConfig();
-  const store = new Store(config.DB_PATH);
+  // Отдельная база на каждую сеть, чтобы история Nile не смешивалась с основной сетью.
+  const store = new Store(dbPathFor(config.DB_PATH, config.network));
   const tron = new TronClient(config.tronApiUrl, config.TRONGRID_API_KEY);
 
   let notify: Notifier = async () => undefined;

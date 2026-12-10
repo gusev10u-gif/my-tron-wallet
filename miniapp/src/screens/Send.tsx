@@ -14,6 +14,18 @@ interface Stage extends PlannedTransfer { state: StageState; txId?: string; erro
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Тест ушёл, остаток ждёт кнопки владельца. Хранится, чтобы не потерять после блокировки. */
+const PENDING_KEY = 'pending_rest_v1';
+interface PendingRest {
+  to: string; amount: string; peer: Peer | null;
+  source: { peerId: string; messageId: number; address: string } | null;
+  stages: Array<Omit<Stage, 'amountRaw'> & { amountRaw: string }>;
+}
+export function loadPendingRest(): PendingRest | null {
+  try { return JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null') as PendingRest | null; } catch { return null; }
+}
+const clearPendingRest = () => localStorage.removeItem(PENDING_KEY);
+
 const STAGE_LABEL: Record<PlannedTransfer['kind'], string> = {
   test: 'Тестовый перевод',
   rest: 'Остаток',
@@ -31,6 +43,8 @@ export function Send() {
   const w = useWallet();
   const [step, setStep] = useState<Step>('form');
   const [to, setTo] = useState('');
+  /** Сообщение в Telegram, откуда подставлен адрес (ссылка сохранится в истории) */
+  const [source, setSource] = useState<{ peerId: string; messageId: number; address: string } | null>(null);
   const [amount, setAmount] = useState('');
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [balanceRaw, setBalanceRaw] = useState<bigint | null>(null);
@@ -40,6 +54,26 @@ export function Send() {
   const [busy, setBusy] = useState(false);
   const [newAddrOk, setNewAddrOk] = useState(false);
   const [stages, setStages] = useState<Stage[]>([]);
+  /** Тест подтверждён в сети, ждём, пока владелец нажмёт «отправить остаток» */
+  const [awaitOk, setAwaitOk] = useState(false);
+  /** Сообщение «Проверь тест …» собеседнику после подтверждения теста */
+  const [notice, setNotice] = useState<'' | 'sent' | string>('');
+  const [note, setNote] = useState('');
+  const [noteSaved, setNoteSaved] = useState(false);
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [noteErr, setNoteErr] = useState('');
+  const saveNote = async () => {
+    setNoteBusy(true);
+    try {
+      for (const s of stages) if (s.txId) await api.updateTx(s.txId, { note: note.trim() });
+      setNoteSaved(true);
+      setNoteErr('');
+    } catch (e) {
+      setNoteErr((e as Error).message);
+    } finally {
+      setNoteBusy(false);
+    }
+  };
   const [copied, setCopied] = useState<'auto' | 'manual' | 'no' | null>(null);
   const keyRef = useRef<{ privateKey: string; address: string } | null>(null);
   const { peers } = useRecentPeers();
@@ -68,9 +102,24 @@ export function Send() {
       ? `Подставить адрес ${short} и сумму ${s.amount} USDT из переписки с ${peer?.name}?`
       : `Подставить адрес ${short} из переписки с ${peer?.name}? Сумму не нашёл, введите её сами.`;
     if (!(await confirmMsg(msg))) return;
+    if (peer) setSource({ peerId: peer.id, messageId: s.messageId, address: s.address });
     setTo(s.address);
     if (s.amount) setAmount(s.amount);
   };
+
+  // Возврат к остатку, который ждёт подтверждения (после блокировки или с главной).
+  useEffect(() => {
+    if (hashQuery().get('resume') !== '1') return;
+    const p = loadPendingRest();
+    if (!p) return;
+    setTo(p.to); setAmount(p.amount); setPeer(p.peer); setSource(p.source);
+    const st = p.stages.map((s) => ({ ...s, amountRaw: BigInt(s.amountRaw) }));
+    setStages(st);
+    setStep('run');
+    setAwaitOk(true);
+    const rest = st.find((s) => s.state !== 'confirmed');
+    if (rest) api.precheck(p.to, rest.amountRaw).then(setPc).catch((e) => setErr((e as Error).message));
+  }, []);
 
   useEffect(() => {
     api.contacts().then(setContacts).catch(() => undefined);
@@ -124,7 +173,7 @@ export function Send() {
       privateKey: key.privateKey, from: key.address, to: dest, amountRaw: st.amountRaw,
       usdtContract, feeLimitSun: pc.feeLimitSun, refBlock,
     });
-    const { txID } = await api.broadcast(tx);
+    const { txID } = await api.broadcast(tx, source && source.address === dest ? { peerId: source.peerId, messageId: source.messageId } : undefined);
     update(i, { state: 'sent', txId: txID });
     for (let n = 0; n < 60; n++) {
       await sleep(3000);
@@ -141,6 +190,21 @@ export function Send() {
     for (let i = from; i < list.length; i++) {
       try {
         lastTx = await runOne(i, list[i]!);
+        if (list[i]!.kind === 'test' && i + 1 < list.length) {
+          if (peer) {
+            const p = peer;
+            api.tgTestNotice(p.id, lastTx).then(() => setNotice('sent')).catch((e) => setNotice((e as Error).message));
+          }
+          // Остаток — только по кнопке владельца, не автоматически.
+          const saved: PendingRest = {
+            to: dest, amount, peer, source,
+            stages: list.map((s, j) => ({ ...s, amountRaw: s.amountRaw.toString(), ...(j === i ? { state: 'confirmed' as StageState, txId: lastTx } : {}) })),
+          };
+          localStorage.setItem(PENDING_KEY, JSON.stringify(saved));
+          setAwaitOk(true);
+          haptic('success');
+          return;
+        }
       } catch (e) {
         update(i, { state: 'failed', error: (e as Error).message });
         haptic('error');
@@ -149,9 +213,26 @@ export function Send() {
       }
     }
     keyRef.current = null;
+    clearPendingRest();
     haptic('success');
     const link = tronscanLink(w.state.explorerTx, lastTx);
     setCopied((await copy(link)) ? 'auto' : 'no');
+  };
+
+  const continueRest = async () => {
+    const restIdx = stages.findIndex((s) => s.state !== 'confirmed');
+    const rest = stages[restIdx];
+    if (!rest) return;
+    if (!(await confirmMsg(`Отправить остаток ${fmt(rest.amountRaw)} USDT на ${dest.slice(0, 6)}…${dest.slice(-6)}?`))) return;
+    setAwaitOk(false);
+    if (keyRef.current && pc) void runFrom(stages, restIdx);
+    else { setPinErr(''); setStep('pin'); }
+  };
+  const cancelRest = async () => {
+    if (!(await confirmMsg('Не отправлять остаток? Тестовый перевод уже у получателя.'))) return;
+    keyRef.current = null;
+    clearPendingRest();
+    navigate('');
   };
 
   const onPin = async (pin: string) => {
@@ -192,7 +273,7 @@ export function Send() {
     const testOk = stages[0]?.kind === 'test' && stages[0].state === 'confirmed';
     return (
       <div>
-        <Top title={done ? 'Готово' : failed ? 'Остановлено' : 'Отправка'} back={null} />
+        <Top title={done ? 'Готово' : failed ? 'Остановлено' : awaitOk ? 'Тест прошёл' : 'Отправка'} back={null} />
         <p><Addr a={dest} /></p>
         <div className="card">
           {stages.map((s, i) => (
@@ -206,7 +287,17 @@ export function Send() {
             </div>
           ))}
         </div>
-        {!done && !failed && <Banner kind="info">Не закрывайте кошелёк, пока идёт отправка.</Banner>}
+        {notice === 'sent' && peer && <Banner kind="info">{peer.name}: отправлено «Проверь тест {fmt(stages[0]!.amountRaw).replace(/\.00$/, '')} USDT».</Banner>}
+        {notice && notice !== 'sent' && <Banner kind="warn">Не удалось написать в Telegram: {notice}</Banner>}
+        {awaitOk && !failed && (
+          <>
+            <Banner kind="info">Тест {fmt(stages[0]!.amountRaw)} USDT подтверждён в сети. Когда получатель скажет, что тест пришёл, нажмите кнопку ниже.</Banner>
+            {err && <Banner kind="danger">{err}</Banner>}
+            <button disabled={!pc} onClick={continueRest}>Отправить остаток {fmt(stages[stages.length - 1]!.amountRaw)} USDT</button>
+            <button className="link" onClick={cancelRest}>Не отправлять остаток</button>
+          </>
+        )}
+        {!awaitOk && !done && !failed && <Banner kind="info">Не закрывайте кошелёк, пока идёт отправка.</Banner>}
         {failed && (
           <>
             {testOk && <Banner kind="warn">Тестовые {fmt(stages[0]!.amountRaw)} USDT уже у получателя. Остаток не отправлен.</Banner>}
@@ -223,7 +314,20 @@ export function Send() {
               <button onClick={async () => setCopied((await copy(tronscanLink(w.state.explorerTx, last.txId!))) ? 'manual' : 'no')}>Скопировать ссылку</button>
             )}
             <p />
-            <button className="secondary" onClick={() => navigate('')}>На главную</button>
+            {!noteSaved ? (
+              <div className="card">
+                <b>Комментарий к платежу</b>
+                <p className="hint" style={{ margin: '4px 0 8px' }}>Обязательно. Сохранится {stages.length > 1 ? 'к обоим переводам' : 'к переводу'}.</p>
+                <textarea rows={2} maxLength={200} style={{ marginBottom: 8 }} placeholder="За что платёж, кому…" value={note} onChange={(e) => setNote(e.target.value)} />
+                {noteErr && <Banner kind="danger">{noteErr}</Banner>}
+                <button disabled={!note.trim() || noteBusy} onClick={saveNote}>Сохранить комментарий</button>
+              </div>
+            ) : (
+              <>
+                <Banner kind="info">Комментарий сохранён.</Banner>
+                <button className="secondary" onClick={() => navigate('')}>На главную</button>
+              </>
+            )}
           </>
         )}
       </div>
@@ -250,7 +354,8 @@ export function Send() {
               <span>{i + 1}. {STAGE_LABEL[p.kind]}</span><b>{fmt(p.amountRaw)} USDT</b>
             </div>
           ))}
-          {n === 2 && <p className="hint">Второй перевод уйдёт автоматически после подтверждения первого.</p>}
+          {n === 2 && <p className="hint">Остаток уйдёт только после вашего подтверждения кнопкой, когда получатель скажет, что тест пришёл.</p>}
+          {n === 2 && peer && <p className="hint">После теста {peer.name} получит от вас в Telegram: «Проверь тест {fmt(plan[0]!.amountRaw).replace(/\.00$/, '')} USDT».</p>}
           <div className="between" style={{ marginTop: 8 }}><span className="hint">Комиссия ×{n} (примерно)</span><span>{fmt(totalFee)} TRX</span></div>
           <div className="between"><span className="hint">TRX после отправки</span><span>{fmt(trxAfter > 0n ? trxAfter : 0n)} TRX</span></div>
         </div>
@@ -264,7 +369,7 @@ export function Send() {
             <label className="check"><input type="checkbox" checked={newAddrOk} onChange={(e) => setNewAddrOk(e.target.checked)} /> Адрес проверен</label>
           </Banner>
         )}
-        <button disabled={!enoughTrx || !pc.enoughUsdt || !newAddrOk} onClick={() => { setPinErr(''); setStages([]); setStep('pin'); }}>Подтвердить PIN-кодом</button>
+        <button disabled={!enoughTrx || !pc.enoughUsdt || !newAddrOk} onClick={() => { setPinErr(''); setStages([]); setNotice(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
         <button className="link" onClick={() => setStep('form')}>Изменить</button>
       </div>
     );
@@ -311,7 +416,7 @@ export function Send() {
       </div>
       {balanceRaw !== null && <p className="hint">Доступно: {fmt(balanceRaw)} USDT</p>}
       {amount && amountRaw === null && <p className="err">Неверная сумма (не больше 6 знаков после точки)</p>}
-      {plan.length === 2 && <p className="hint">Сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, после подтверждения — остаток {fmt(plan[1]!.amountRaw)} USDT.</p>}
+      {plan.length === 2 && <p className="hint">Сначала уйдёт тест {fmt(plan[0]!.amountRaw)} USDT, остаток {fmt(plan[1]!.amountRaw)} USDT — только когда вы подтвердите кнопкой. </p>}
       {err && <Banner kind="danger">{err}</Banner>}
       <p />
       <button disabled={!toValid || !amountRaw || busy} onClick={review}>{busy ? 'Проверяю…' : 'Дальше'}</button>

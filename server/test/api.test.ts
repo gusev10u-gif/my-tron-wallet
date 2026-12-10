@@ -74,3 +74,24 @@ describe('telegram routes', () => {
     expect((await app.inject({ url: '/api/tg/suggest/abc', headers: h })).statusCode).toBe(400);
   });
 });
+
+import { testNoticeText } from '../src/api.js';
+describe('test notice', () => {
+  it('formats the message', () => {
+    expect(testNoticeText('11000000')).toBe('Проверь тест 11 USDT');
+    expect(testNoticeText('11500000')).toBe('Проверь тест 11.50 USDT');
+  });
+  it('sends only for a known outgoing tx', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t');
+    const h = 'c'.repeat(64);
+    store.insertTx({ tx_hash: h, time: Date.now(), direction: 'out', counterparty: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf', amount_raw: '11000000', fee_sun: null, energy_used: null, status: 'confirmed', block: 1, suspicious: 0 });
+    const tg = { configured: true, recent: vi.fn(), suggestions: vi.fn(), sendAddress: vi.fn(), sendText: vi.fn(async () => undefined) };
+    const app = await buildApi({ config, store, tron: {} as unknown as TronClient, tg: tg as never });
+    const hdr = { authorization: auth(111) };
+    expect((await app.inject({ method: 'POST', url: '/api/tg/test-notice', headers: hdr, payload: { id: '5', txId: 'd'.repeat(64) } })).statusCode).toBe(404);
+    const r = await app.inject({ method: 'POST', url: '/api/tg/test-notice', headers: hdr, payload: { id: '5', txId: h } });
+    expect(r.statusCode).toBe(200);
+    expect(tg.sendText).toHaveBeenCalledWith('5', 'Проверь тест 11 USDT');
+  });
+});

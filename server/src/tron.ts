@@ -63,14 +63,37 @@ export interface TxInfo {
 }
 
 /** Тонкий клиент TronGrid HTTP API. Ключ API остаётся на сервере. */
+export class TronGridError extends Error {
+  constructor(readonly path: string, readonly status: number, readonly retryAfterMs?: number) {
+    super(`TronGrid ${path}: HTTP ${status}`);
+  }
+}
+
 export class TronClient {
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey?: string,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly retries = 3,
+    private readonly retryBaseMs = 1500,
+    private readonly accountCacheMs = 5000,
   ) {}
 
+  private readonly accountCache = new Map<string, { at: number; v: Promise<AccountState> }>();
+
   private async req<T>(path: string, body?: unknown): Promise<T> {
+    // TronGrid без ключа быстро отвечает 429: повторяем с паузой, затем сдаёмся.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.reqOnce<T>(path, body);
+      } catch (e) {
+        if (!(e instanceof TronGridError) || e.status !== 429 || attempt >= this.retries) throw e;
+        await new Promise((r) => setTimeout(r, e.retryAfterMs ?? this.retryBaseMs * 2 ** attempt));
+      }
+    }
+  }
+
+  private async reqOnce<T>(path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (this.apiKey) headers['TRON-PRO-API-KEY'] = this.apiKey;
     if (body !== undefined) headers['content-type'] = 'application/json';
@@ -80,11 +103,49 @@ export class TronClient {
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`TronGrid ${path}: HTTP ${res.status}`);
+    if (!res.ok) {
+      const ra = Number(res.headers?.get?.('retry-after'));
+      throw new TronGridError(path.split('?')[0]!, res.status, Number.isFinite(ra) && ra > 0 ? Math.min(ra, 10) * 1000 : undefined);
+    }
     return (await res.json()) as T;
   }
 
-  async getAccount(address: string, usdtContract: string): Promise<AccountState> {
+  /** Кэш на несколько секунд: наблюдатель, бот и Mini App часто спрашивают одно и то же. */
+  getAccount(address: string, usdtContract: string): Promise<AccountState> {
+    const key = address + ':' + usdtContract;
+    const hit = this.accountCache.get(key);
+    if (hit && Date.now() - hit.at < this.accountCacheMs) return hit.v;
+    const v = this.fetchAccount(address, usdtContract);
+    this.accountCache.set(key, { at: Date.now(), v });
+    v.catch(() => this.accountCache.delete(key));
+    return v;
+  }
+
+  private async fetchAccount(address: string, usdtContract: string): Promise<AccountState> {
+    try {
+      return await this.fetchAccountV1(address, usdtContract);
+    } catch (e) {
+      // /v1 у TronGrid ограничивается строже: при 429 берём то же самое через API полной ноды.
+      if (!(e instanceof TronGridError) || e.status !== 429) throw e;
+      return this.fetchAccountNode(address, usdtContract);
+    }
+  }
+
+  private async fetchAccountNode(address: string, usdtContract: string): Promise<AccountState> {
+    const acc = await this.reqOnce<{ address?: string; balance?: number }>('/wallet/getaccount', { address, visible: true });
+    if (!acc.address) return { activated: false, trxSun: 0n, usdtRaw: 0n };
+    const r = await this.reqOnce<{ constant_result?: string[]; result?: { result?: boolean } }>('/wallet/triggerconstantcontract', {
+      owner_address: address,
+      contract_address: usdtContract,
+      function_selector: 'balanceOf(address)',
+      parameter: toHex41(address).slice(2).padStart(64, '0'),
+      visible: true,
+    });
+    const hex = r.constant_result?.[0];
+    return { activated: true, trxSun: BigInt(acc.balance ?? 0), usdtRaw: hex ? BigInt('0x' + hex) : 0n };
+  }
+
+  private async fetchAccountV1(address: string, usdtContract: string): Promise<AccountState> {
     const r = await this.req<{ data?: Array<{ balance?: number; trc20?: Array<Record<string, string>> }> }>(
       `/v1/accounts/${address}`,
     );
@@ -185,7 +246,17 @@ export class TronClient {
     return r.energy_used ?? 0;
   }
 
+  private energyPrice: { at: number; v: number } | null = null;
+
+  /** Цена энергии меняется редко (решением сети): держим 10 минут. */
   async getEnergyPriceSun(): Promise<number> {
+    if (this.energyPrice && Date.now() - this.energyPrice.at < 600_000) return this.energyPrice.v;
+    const v = await this.fetchEnergyPrice();
+    this.energyPrice = { at: Date.now(), v };
+    return v;
+  }
+
+  private async fetchEnergyPrice(): Promise<number> {
     const r = await this.req<{ chainParameter: Array<{ key: string; value?: number }> }>('/wallet/getchainparameters');
     return r.chainParameter.find((p) => p.key === 'getEnergyFee')?.value ?? 100;
   }

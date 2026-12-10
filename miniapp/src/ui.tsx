@@ -24,8 +24,9 @@ export function useRoute(): string {
 export function Top({ title, back = '' }: { title: string; back?: string | null }) {
   return (
     <div className="top">
-      {back !== null && <button className="link" onClick={() => navigate(back)}>‹ Назад</button>}
-      <h1 style={{ margin: 0 }}>{title}</h1>
+      <span className="top-side">{back !== null && <button className="link" onClick={() => navigate(back)}>‹ Назад</button>}</span>
+      <h1>{title}</h1>
+      <span className="top-side" />
     </div>
   );
 }
@@ -73,17 +74,19 @@ export function PinPad({ title, hint, onDone, error, busy }: { title: string; hi
     }
   };
   return (
-    <div>
-      <h1 style={{ textAlign: 'center' }}>{title}</h1>
-      {hint && <p className="hint" style={{ textAlign: 'center' }}>{hint}</p>}
-      <div className="pin">{Array.from({ length: 6 }, (_, i) => <i key={i} className={i < pin.length ? 'on' : ''} />)}</div>
-      {error && <p style={{ color: 'var(--danger)', textAlign: 'center' }}>{error}</p>}
-      {busy && <p className="hint" style={{ textAlign: 'center' }}>Проверка…</p>}
+    <div className="pinscreen">
+      <div className="pinhead">
+        <span className="pinlock"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z" /></svg></span>
+        <div className="pintitle">{title}</div>
+        {hint && <p className="hint" style={{ textAlign: 'center', maxWidth: 300 }}>{hint}</p>}
+        <div className="pin">{Array.from({ length: 6 }, (_, i) => <i key={i} className={i < pin.length ? 'on' : ''} />)}</div>
+        <p className="pinmsg" style={{ color: error ? 'var(--danger)' : 'var(--hint)' }}>{error || (busy ? 'Проверка…' : '\u00a0')}</p>
+      </div>
       <div className="keypad">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => <button key={d} onClick={() => press(d)}>{d}</button>)}
         <span />
         <button onClick={() => press('0')}>0</button>
-        <button onClick={() => setPin(pin.slice(0, -1))}>⌫</button>
+        <button aria-label="Стереть" onClick={() => setPin(pin.slice(0, -1))}>⌫</button>
       </div>
     </div>
   );
