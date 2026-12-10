@@ -8,6 +8,8 @@ import { Watcher } from './watcher.js';
 import { buildApi } from './api.js';
 import type { Notifier } from './notify.js';
 import { TgService } from './tg/client.js';
+import { CatFeeRenter } from './catfee.js';
+import { BackupScheduler } from './backup.js';
 
 function loadDotEnv() {
   for (const p of ['.env', '../.env']) {
@@ -36,8 +38,30 @@ async function main() {
   });
   const onAddressChanged = async () => { await watcher.tick(); };
 
-  const { bot, notify: botNotify } = createBot({ config, store, tron, onAddressChanged });
+  // Резервная копия: тихо (без звука) зашифрованным файлом в чат с ботом.
+  let backup: BackupScheduler | undefined;
+  const { bot, notify: botNotify } = createBot({
+    config, store, tron, onAddressChanged,
+    runBackup: () => (backup ? backup.run('по команде /backup') : Promise.reject(new Error('no backup'))),
+  });
   notify = botNotify;
+  if (config.BACKUP_PASSWORD) {
+    backup = new BackupScheduler({
+      store,
+      password: config.BACKUP_PASSWORD,
+      hourUtc: config.BACKUP_HOUR_UTC,
+      send: async (file, filename, caption) => {
+        await bot.api.sendDocument(config.OWNER_TELEGRAM_ID, new InputFile(file, filename), { caption, disable_notification: true });
+      },
+      log: (m, e) => console.error(m, e),
+    });
+  }
+
+  // Аренда энергии: только основная сеть (или явно заданный адрес API, например тестовая среда CatFee).
+  const energy =
+    config.CATFEE_API_KEY && config.CATFEE_API_SECRET && (config.network === 'mainnet' || config.CATFEE_API_URL)
+      ? new CatFeeRenter({ apiKey: config.CATFEE_API_KEY, apiSecret: config.CATFEE_API_SECRET, baseUrl: config.CATFEE_API_URL })
+      : undefined;
 
   const tg =
     config.TG_API_ID && config.TG_API_HASH
@@ -54,6 +78,7 @@ async function main() {
     tron,
     onAddressChanged,
     tg,
+    energy,
     sendDocument: async (file, filename, caption) => {
       await bot.api.sendDocument(config.OWNER_TELEGRAM_ID, new InputFile(file, filename), { caption });
     },
@@ -81,10 +106,12 @@ async function main() {
   }
 
   watcher.start(config.POLL_INTERVAL_SEC);
-  console.log(`network=${config.network} address=${store.walletAddress ?? '(не задан)'}`);
+  backup?.start();
+  console.log(`network=${config.network} address=${store.walletAddress ?? '(не задан)'} energy=${energy ? 'catfee' : 'off'} backup=${backup ? 'on' : 'off'}`);
 
   const shutdown = async () => {
     watcher.stop();
+    backup?.stop();
     await tg?.close();
     await bot.stop().catch(() => undefined);
     await app.close();

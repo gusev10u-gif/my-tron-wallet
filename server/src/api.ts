@@ -11,7 +11,7 @@ import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
 import type { TgService } from './tg/client.js';
-import type { EnergyRenter } from './energy.js';
+import { EnergyError, type EnergyRenter } from './energy.js';
 import { RateService } from './rate.js';
 import { looksLikeAddress } from './poisoning.js';
 import { TYPICAL_TRANSFER_ENERGY } from './balance.js';
@@ -80,6 +80,14 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   /** Цена аренды или null: сбой провайдера не должен ломать баланс и отправку. */
   const rate = d.rate ?? new RateService();
   const rentQuote = async (energy: number) => (d.energy ? d.energy.quoteSun(energy).catch(() => null) : null);
+  const rentBalance = async () => (d.energy?.balanceSun ? d.energy.balanceSun().catch(() => null) : null);
+  /** Цена аренды, только если на балансе провайдера хватает денег: иначе Mini App предложит сжигание. */
+  const affordableRentQuote = async (energy: number) => {
+    const q = await rentQuote(energy);
+    if (q == null) return null;
+    const b = await rentBalance();
+    return b != null && b < q ? null : q;
+  };
   const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization'] }, bodyLimit: 64 * 1024 });
 
   app.get('/healthz', async () => ({ ok: true }));
@@ -94,6 +102,10 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       req.log.warn(err.message);
       const busy = err.status === 429;
       return reply.code(503).send({ error: busy ? 'Сеть TRON сейчас ограничивает запросы. Повторите через минуту.' : 'Сеть TRON временно недоступна. Повторите позже.' });
+    }
+    if (err instanceof EnergyError) {
+      req.log.warn(`energy: ${err.message}`);
+      return reply.code(502).send({ error: err.message });
     }
     req.log.error(err);
     return reply.code(500).send({ error: 'internal error' });
@@ -149,7 +161,10 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       if (!a) return;
       const { energy } = z.object({ energy: z.number().int().positive().max(1_000_000) }).parse(req.body);
       if (!d.energy) return reply.code(501).send({ error: 'Аренда энергии не подключена. Выберите «Сжечь TRX».' });
-      const r = await d.energy.rent(a, energy);
+      // Энергия уже есть (например, повтор после сбоя): второй раз не арендуем и не платим.
+      const have = (await tron.getResources(a)).energy;
+      if (have >= energy) return { ok: true, priceSun: 0 };
+      const r = await d.energy.rent(a, energy - have);
       return { ok: true, priceSun: r.priceSun };
     });
 
@@ -176,10 +191,13 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       if (!a) return;
       const v = await getBalanceView(tron, a, config.usdtContract);
       const rentFeeSun = await rentQuote(TYPICAL_TRANSFER_ENERGY);
+      // Аренду оплачивает предоплаченный баланс провайдера, а не TRX кошелька.
+      const rentBalanceSun = rentFeeSun ? await rentBalance() : null;
       return {
         ...v,
         rentFeeSun,
-        transfersLeftRent: rentFeeSun ? Number(BigInt(v.trxSun) / BigInt(rentFeeSun)) : null,
+        rentBalanceSun,
+        transfersLeftRent: rentFeeSun ? Math.floor((rentBalanceSun ?? Number(v.trxSun)) / rentFeeSun) : null,
       };
     });
 
@@ -265,7 +283,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         newRecipient: !store.hasSentTo(q.to),
         recipientActivated: recipient ? recipient.activated : true,
         contactName: store.contactName(q.to),
-        rentFeeSun: await rentQuote(energy),
+        // Своей энергии уже хватает: арендовать нечего.
+        rentFeeSun: energyToBurn > 0 ? await affordableRentQuote(energyToBurn) : null,
         trusted: store.isTrusted(q.to),
         similarTo: findSimilar(q.to, store.knownAddresses()),
       };

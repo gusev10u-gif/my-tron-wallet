@@ -163,3 +163,37 @@ describe('tx link to the payee', () => {
     expect((await app.inject({ method: 'POST', url: '/api/tg/tx-link', headers: h, payload: { id: '5', txId: 'c'.repeat(64) } })).statusCode).toBe(404);
   });
 });
+
+describe('energy rental', () => {
+  const A = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const h = { authorization: auth(111) };
+  const setup = async (energy: Record<string, unknown>, tron: Record<string, unknown>) => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', A);
+    return buildApi({ config, store, tron: tron as unknown as TronClient, energy: energy as never });
+  };
+
+  it('rents only the missing energy and skips when the address already has enough', async () => {
+    const rent = vi.fn(async () => ({ priceSun: 1_300_000 }));
+    let have = 10_000;
+    const app = await setup({ rent, quoteSun: async () => 1_300_000 }, { getResources: async () => ({ energy: have, bandwidth: 600 }) });
+    const r1 = await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65_000 } });
+    expect(r1.json()).toEqual({ ok: true, priceSun: 1_300_000 });
+    expect(rent).toHaveBeenCalledWith(A, 55_000);
+    have = 65_000; // повтор после сбоя: энергия уже пришла
+    const r2 = await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65_000 } });
+    expect(r2.json()).toEqual({ ok: true, priceSun: 0 });
+    expect(rent).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the provider message when renting fails', async () => {
+    const { EnergyError } = await import('../src/energy.js');
+    const app = await setup(
+      { rent: async () => { throw new EnergyError('На балансе CatFee не хватает TRX.', 201); }, quoteSun: async () => 1 },
+      { getResources: async () => ({ energy: 0, bandwidth: 600 }) },
+    );
+    const r = await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65_000 } });
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toMatch(/CatFee/);
+  });
+});

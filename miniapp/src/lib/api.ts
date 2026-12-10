@@ -13,6 +13,8 @@ export interface Balance {
   usdtRaw: string; trxSun: string; activated: boolean; energyPriceSun: number; typicalFeeSun: number; transfersLeft: number;
   /** Комиссия перевода с арендой энергии (sun) или null; переводов хватит с арендой */
   rentFeeSun: number | null; transfersLeftRent: number | null;
+  /** Остаток предоплаченного баланса у сервиса аренды (sun), если известен */
+  rentBalanceSun?: number | null;
 }
 export interface Tx {
   hash: string; time: number; direction: 'in' | 'out'; counterparty: string; contactName: string | null;

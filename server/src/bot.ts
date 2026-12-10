@@ -15,6 +15,8 @@ export interface BotDeps {
   tron: TronClient;
   /** Синхронизация сразу после смены адреса */
   onAddressChanged?: (address: string) => Promise<void>;
+  /** Сделать и прислать резервную копию базы прямо сейчас */
+  runBackup?: () => Promise<void>;
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -185,6 +187,18 @@ export function createBot(d: BotDeps) {
     await ctx.replyWithDocument(new InputFile(file, `usdt-${r.label}.${fmt}`), { caption: `Операций: ${txs.length} (${r.label})` });
   });
 
+  bot.command('backup', async (ctx) => {
+    if (!config.BACKUP_PASSWORD || !d.runBackup) {
+      await ctx.reply('Резервные копии выключены: задайте BACKUP_PASSWORD в .env на сервере и перезапустите сервис.');
+      return;
+    }
+    try {
+      await d.runBackup();
+    } catch {
+      await ctx.reply('Не получилось сделать копию. Посмотрите журнал сервиса.');
+    }
+  });
+
   bot.command('contacts', async (ctx) => {
     const list = store.listContacts();
     const body = list.length
@@ -254,5 +268,6 @@ export const BOT_COMMANDS = [
   { command: 'history', description: 'Последние операции' },
   { command: 'export', description: 'Выгрузка CSV / xlsx' },
   { command: 'contacts', description: 'Контакты' },
+  { command: 'backup', description: 'Резервная копия базы' },
   { command: 'address', description: 'Адрес кошелька' },
 ];

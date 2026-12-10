@@ -34,12 +34,19 @@ const schema = z.object({
   TG_API_ID: z.coerce.number().int().positive().optional(),
   TG_API_HASH: z.string().optional(),
   TG_SESSION_PATH: z.string().default('./data/tg.session'),
+  // Аренда энергии через CatFee (необязательно): ключ и секрет из кабинета catfee.io
+  CATFEE_API_KEY: z.string().optional(),
+  CATFEE_API_SECRET: z.string().optional(),
+  CATFEE_API_URL: z.string().url().optional(),
+  // Ночная зашифрованная копия базы в чат с ботом (необязательно): пароль от 12 символов
+  BACKUP_PASSWORD: z.string().min(12, 'BACKUP_PASSWORD: не короче 12 символов').optional(),
+  BACKUP_HOUR_UTC: z.coerce.number().int().min(0).max(23).default(23),
 });
 
 export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
-  const parsed = schema.safeParse(env);
+  const parsed = schema.safeParse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== '')));
   if (!parsed.success) {
     const msg = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
     throw new Error(`Ошибка конфигурации (.env):\n${msg}`);
