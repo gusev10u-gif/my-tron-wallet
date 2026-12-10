@@ -69,3 +69,18 @@ describe('money', () => {
     expect(() => parseUsdt('1.1234567')).toThrow();
   });
 });
+
+describe('trx transfer', () => {
+  it('builds and signs a plain TRX transfer offline', async () => {
+    const { buildSignedTrxTransfer } = await import('../src/lib/wallet');
+    const a = deriveAccount(newMnemonic());
+    const tx = await buildSignedTrxTransfer({
+      privateKey: a.privateKey, from: a.address, to: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', amountSun: 50_000_000n,
+      refBlock: { ref_block_bytes: 'abcd', ref_block_hash: '0123456789abcdef', expiration: 0, timestamp: 0 },
+    });
+    expect(tx.signature).toHaveLength(1);
+    expect((tx.raw_data as { contract: Array<{ type: string; parameter: { value: { amount: number } } }> }).contract[0]).toMatchObject({ type: 'TransferContract', parameter: { value: { amount: 50_000_000 } } });
+    expect(tx.raw_data_hex).not.toMatch(/a9059cbb/);
+    await expect(buildSignedTrxTransfer({ privateKey: a.privateKey, from: a.address, to: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', amountSun: 0n, refBlock: { ref_block_bytes: 'abcd', ref_block_hash: '0123456789abcdef', expiration: 0, timestamp: 0 } })).rejects.toThrow();
+  });
+});

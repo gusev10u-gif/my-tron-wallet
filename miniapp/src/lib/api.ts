@@ -34,6 +34,10 @@ export interface Precheck {
   /** Похож на адрес из контактов или истории, но не совпадает: возможна подмена */
   similarTo: { address: string; name: string | null } | null;
 }
+export interface TrxPrecheck {
+  feeSun: number; trxSun: string; enough: boolean; recipientActivated: boolean; contactName: string | null; trusted: boolean;
+  similarTo: { address: string; name: string | null } | null;
+}
 export type FeeMode = 'rent' | 'burn';
 export interface Settings { transferLimitUsdt: number; feeMode: FeeMode }
 export interface Peer { id: string; name: string; username: string | null }
@@ -78,6 +82,9 @@ export const api = {
   /** Арендовать энергию на свой адрес перед переводом. Возвращает, когда энергия уже начислена. */
   rentEnergy: (energy: number) => call<{ ok: true; priceSun: number }>('POST', '/energy/rent', { energy }),
   refBlock: () => call<RefBlock>('GET', '/ref-block'),
+  trxPrecheck: (to: string, amountSun: bigint) => call<TrxPrecheck>('GET', `/trx/precheck?to=${to}&amount=${amountSun}`),
+  trxBroadcast: (tx: SignedTx) => call<{ txID: string }>('POST', '/trx/broadcast', { tx }),
+  trxStatus: (hash: string) => call<{ status: 'pending' | 'confirmed' | 'failed'; failReason?: string | null; feeSun?: number | null }>('GET', `/trx/status/${hash}`),
   precheck: (to: string, amountRaw: bigint) => call<Precheck>('GET', `/precheck?to=${to}&amount=${amountRaw}`),
   tgStatus: () => call<{ connected: boolean }>('GET', '/tg/status'),
   tgRecent: () => call<Peer[]>('GET', '/tg/recent'),

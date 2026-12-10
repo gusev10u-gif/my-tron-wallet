@@ -325,3 +325,41 @@ export function verifySignedTransfer(tx: SignedTx, wallet: string, usdtContract:
   if (signer !== wallet) throw new Error('Подпись не от нашего адреса');
   return { txID, to: t.to, amount: t.amount, expiration: raw.expiration };
 }
+
+export interface VerifiedTrxTransfer {
+  txID: string;
+  to: string;
+  amountSun: bigint;
+  expiration: number;
+}
+
+/**
+ * Проверяет подписанный в Mini App перевод TRX: это простой TransferContract с нашего адреса,
+ * подпись наша, txID совпадает с подписанными байтами. Источник истины — raw_data_hex.
+ */
+export function verifySignedTrxTransfer(tx: SignedTx, wallet: string, now = Date.now()): VerifiedTrxTransfer {
+  if (!tx || typeof tx.raw_data_hex !== 'string' || !/^[0-9a-f]+$/i.test(tx.raw_data_hex)) throw new Error('Нет raw_data_hex');
+  if (!Array.isArray(tx.signature) || tx.signature.length !== 1) throw new Error('Ожидается одна подпись');
+  const txID = createHash('sha256').update(Buffer.from(tx.raw_data_hex, 'hex')).digest('hex');
+  if (txID !== String(tx.txID).toLowerCase()) throw new Error('txID не совпадает с raw_data_hex');
+
+  let raw: { contract: Array<{ type: string; parameter: { value: Record<string, unknown> } }>; expiration: number };
+  try {
+    raw = utils.deserializeTx.deserializeTransaction('TransferContract', tx.raw_data_hex) as typeof raw;
+  } catch {
+    throw new Error('Это не перевод TRX');
+  }
+  if (raw.contract.length !== 1 || raw.contract[0]!.type !== 'TransferContract') throw new Error('Это не перевод TRX');
+  const v = raw.contract[0]!.parameter.value as { owner_address?: string; to_address?: string; amount?: number | string };
+  if (String(v.owner_address).toLowerCase() !== toHex41(wallet)) throw new Error('Отправитель не наш адрес');
+  const toHex = String(v.to_address).toLowerCase();
+  if (!/^41[0-9a-f]{40}$/.test(toHex)) throw new Error('Неверный адрес получателя');
+  if (toHex === toHex41(wallet)) throw new Error('Это ваш собственный адрес');
+  const amountSun = BigInt(v.amount ?? 0);
+  if (amountSun <= 0n) throw new Error('Сумма должна быть больше нуля');
+  if (raw.expiration <= now) throw new Error('Транзакция просрочена');
+
+  const signer = Trx.ecRecover(tx as never);
+  if (signer !== wallet) throw new Error('Подпись не от нашего адреса');
+  return { txID, to: fromHex41(toHex), amountSun, expiration: raw.expiration };
+}

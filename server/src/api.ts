@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { parseTgSource, type Store, type TxRow } from './db.js';
-import { isTronAddress, TronGridError, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
+import { isTronAddress, TronGridError, verifySignedTransfer, verifySignedTrxTransfer, type SignedTx, type TronClient } from './tron.js';
 import { verifyInitData } from './auth.js';
 import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
@@ -327,6 +327,58 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         }
       }
       return { txID: v.txID };
+    });
+
+    // ---- перевод TRX (например, пополнить баланс сервиса аренды энергии) ----
+    /** Байты простого перевода TRX: бесплатной пропускной способности (600 в сутки) обычно хватает. */
+    const TRX_TRANSFER_BYTES = 270;
+    /** Проверки перед отправкой TRX: комиссия, активирован ли получатель, хватит ли баланса. */
+    api.get('/trx/precheck', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const q = z.object({ to: z.string(), amount: z.string().regex(/^\d+$/) }).parse(req.query);
+      if (!isTronAddress(q.to)) return reply.code(400).send({ error: 'Неверный адрес получателя' });
+      if (q.to === a) return reply.code(400).send({ error: 'Это ваш собственный адрес' });
+      if (q.to === config.usdtContract) return reply.code(400).send({ error: 'Это адрес контракта USDT, а не кошелька. Перевод туда потеряется.' });
+      const res = await tron.getResources(a);
+      const acc = await tron.getAccount(a, config.usdtContract);
+      const recipient = await tron.getAccount(q.to, config.usdtContract).catch(() => null);
+      const recipientActivated = recipient ? recipient.activated : true;
+      // Новый адрес: 1 TRX за создание аккаунта + 0.1 TRX; иначе только пропускная способность, если своей нет.
+      const feeSun = recipientActivated ? (res.bandwidth >= TRX_TRANSFER_BYTES ? 0 : TRX_TRANSFER_BYTES * 1000) : 1_100_000;
+      return {
+        feeSun,
+        trxSun: acc.trxSun.toString(),
+        enough: acc.trxSun >= BigInt(q.amount) + BigInt(feeSun),
+        recipientActivated,
+        contactName: store.contactName(q.to),
+        trusted: store.isTrusted(q.to),
+        similarTo: findSimilar(q.to, store.knownAddresses()),
+      };
+    });
+
+    /** Приём подписанного в Mini App перевода TRX: проверка и отправка в сеть. В историю USDT не попадает. */
+    api.post('/trx/broadcast', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const tx = (req.body as { tx?: SignedTx }).tx;
+      let v;
+      try {
+        v = verifySignedTrxTransfer(tx as SignedTx, a);
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+      const r = await tron.broadcast(tx!);
+      if (!r.ok) return reply.code(502).send({ error: r.message ?? 'broadcast failed' });
+      req.log.info(`trx transfer ${v.txID}: ${v.amountSun} sun -> ${v.to}`);
+      return { txID: v.txID };
+    });
+
+    api.get('/trx/status/:hash', async (req) => {
+      const { hash } = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      const info = await tron.getTxInfo(hash);
+      if (!info.found) return { status: 'pending' };
+      return { status: info.success ? 'confirmed' : 'failed', failReason: info.failReason ?? null, feeSun: info.feeSun ?? null };
     });
 
     /** Статус транзакции прямо из сети (быстрее, чем ждать наблюдателя). */

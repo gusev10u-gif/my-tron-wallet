@@ -132,6 +132,7 @@ export function Home() {
             </p>
           )}
           {lowTrx && <p className="err" style={{ marginTop: 6 }}>TRX мало: пополните TRX на этот же адрес, иначе отправить USDT не получится. Бот тоже напомнит.</p>}
+          {w.canSign && <button className="secondary" style={{ marginTop: 10 }} onClick={() => navigate('send-trx')}>Отправить TRX</button>}
         </div>
       )}
       {bal && !bal.activated && <p className="hint">Адрес ещё не активирован: он активируется первым входящим переводом.</p>}

@@ -80,3 +80,17 @@ export async function buildSignedTransfer(p: {
   const signed = (await offline.trx.sign(transaction, p.privateKey)) as unknown as SignedTx;
   return signed;
 }
+
+/** Собрать и подписать простой перевод TRX полностью на телефоне. */
+export async function buildSignedTrxTransfer(p: {
+  privateKey: string;
+  from: string;
+  to: string;
+  amountSun: bigint;
+  refBlock: RefBlock;
+}): Promise<SignedTx> {
+  if (p.amountSun <= 0n || p.amountSun > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Неверная сумма');
+  const blockHeader = { ...p.refBlock, timestamp: Date.now(), expiration: Date.now() + 60_000 };
+  const tx = await offline.transactionBuilder.sendTrx(p.to, Number(p.amountSun), p.from, { blockHeader } as never);
+  return (await offline.trx.sign(tx, p.privateKey)) as unknown as SignedTx;
+}

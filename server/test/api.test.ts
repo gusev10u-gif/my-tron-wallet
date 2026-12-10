@@ -197,3 +197,30 @@ describe('energy rental', () => {
     expect(r.json().error).toMatch(/CatFee/);
   });
 });
+
+describe('trx transfer', () => {
+  const A = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const TO = 'TPkpJvSTQZJdSdAnyzzxiKNR1aMjA96Ldv';
+  const h = { authorization: auth(111) };
+
+  it('prechecks fee and balance, refuses garbage', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', A);
+    const broadcast = vi.fn();
+    const tron = {
+      broadcast,
+      getResources: async () => ({ energy: 0, bandwidth: 600 }),
+      getAccount: async (addr: string) => (addr === A ? { activated: true, trxSun: 60_000_000n, usdtRaw: 0n } : { activated: false, trxSun: 0n, usdtRaw: 0n }),
+    };
+    const app = await buildApi({ config, store, tron: tron as unknown as TronClient });
+    const ok = await app.inject({ url: `/api/trx/precheck?to=${TO}&amount=50000000`, headers: h });
+    expect(ok.json()).toMatchObject({ feeSun: 1_100_000, enough: true, recipientActivated: false, trxSun: '60000000' });
+    const tooMuch = await app.inject({ url: `/api/trx/precheck?to=${TO}&amount=59500000`, headers: h });
+    expect(tooMuch.json().enough).toBe(false);
+    expect((await app.inject({ url: `/api/trx/precheck?to=${A}&amount=1`, headers: h })).statusCode).toBe(400);
+    const bad = await app.inject({ method: 'POST', url: '/api/trx/broadcast', headers: h, payload: { tx: { raw_data_hex: 'zz' } } });
+    expect(bad.statusCode).toBe(400);
+    expect(broadcast).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'POST', url: '/api/trx/broadcast', payload: {} })).statusCode).toBe(401);
+  });
+});
