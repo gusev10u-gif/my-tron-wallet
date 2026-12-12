@@ -5,16 +5,17 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { parseTgSource, type Store, type TxRow } from './db.js';
-import { isTronAddress, TronGridError, verifySignedTransfer, type SignedTx, type TronClient } from './tron.js';
+import { isTronAddress, TronGridError, verifySignedTransfer, verifySignedTrxTransfer, type SignedTx, type TronClient } from './tron.js';
 import { verifyInitData } from './auth.js';
 import { getBalanceView } from './balance.js';
 import { formatUsdt } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
 import type { TgService } from './tg/client.js';
-import type { EnergyRenter } from './energy.js';
+import { EnergyError, type EnergyRenter } from './energy.js';
 import { RateService } from './rate.js';
 import { looksLikeAddress } from './poisoning.js';
 import { TYPICAL_TRANSFER_ENERGY } from './balance.js';
+import { errSerializer } from './safe-log.js';
 
 export interface ApiDeps {
   config: Config;
@@ -80,7 +81,19 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   /** Цена аренды или null: сбой провайдера не должен ломать баланс и отправку. */
   const rate = d.rate ?? new RateService();
   const rentQuote = async (energy: number) => (d.energy ? d.energy.quoteSun(energy).catch(() => null) : null);
-  const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization'] }, bodyLimit: 64 * 1024 });
+  const rentBalance = async () => (d.energy?.balanceSun ? d.energy.balanceSun().catch(() => null) : null);
+  /** Цена аренды, только если на балансе провайдера хватает денег: иначе Mini App предложит сжигание. */
+  const affordableRentQuote = async (energy: number) => {
+    const q = await rentQuote(energy);
+    if (q == null) return null;
+    const b = await rentBalance();
+    return b != null && b < q ? null : q;
+  };
+  // Ошибки пишем через errSerializer: в объектах ошибок Telegram встречается токен бота.
+  const app = Fastify({
+    logger: { level: 'info', redact: ['req.headers.authorization'], serializers: { err: errSerializer } },
+    bodyLimit: 64 * 1024,
+  });
 
   app.get('/healthz', async () => ({ ok: true }));
 
@@ -94,6 +107,10 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       req.log.warn(err.message);
       const busy = err.status === 429;
       return reply.code(503).send({ error: busy ? 'Сеть TRON сейчас ограничивает запросы. Повторите через минуту.' : 'Сеть TRON временно недоступна. Повторите позже.' });
+    }
+    if (err instanceof EnergyError) {
+      req.log.warn(`energy: ${err.message}`);
+      return reply.code(502).send({ error: err.message });
     }
     req.log.error(err);
     return reply.code(500).send({ error: 'internal error' });
@@ -149,7 +166,10 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       if (!a) return;
       const { energy } = z.object({ energy: z.number().int().positive().max(1_000_000) }).parse(req.body);
       if (!d.energy) return reply.code(501).send({ error: 'Аренда энергии не подключена. Выберите «Сжечь TRX».' });
-      const r = await d.energy.rent(a, energy);
+      // Энергия уже есть (например, повтор после сбоя): второй раз не арендуем и не платим.
+      const have = (await tron.getResources(a)).energy;
+      if (have >= energy) return { ok: true, priceSun: 0 };
+      const r = await d.energy.rent(a, energy - have);
       return { ok: true, priceSun: r.priceSun };
     });
 
@@ -176,10 +196,15 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       if (!a) return;
       const v = await getBalanceView(tron, a, config.usdtContract);
       const rentFeeSun = await rentQuote(TYPICAL_TRANSFER_ENERGY);
+      // Аренду оплачивает предоплаченный баланс провайдера, а не TRX кошелька.
+      const rentBalanceSun = rentFeeSun ? await rentBalance() : null;
       return {
         ...v,
         rentFeeSun,
-        transfersLeftRent: rentFeeSun ? Number(BigInt(v.trxSun) / BigInt(rentFeeSun)) : null,
+        rentBalanceSun,
+        transfersLeftRent: rentFeeSun ? Math.floor((rentBalanceSun ?? Number(v.trxSun)) / rentFeeSun) : null,
+        // Сообщения бота, которые не удаётся доставить дольше двух минут: Mini App покажет предупреждение.
+        undeliveredNotices: store.outboxStuck(2 * 60_000),
       };
     });
 
@@ -265,7 +290,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         newRecipient: !store.hasSentTo(q.to),
         recipientActivated: recipient ? recipient.activated : true,
         contactName: store.contactName(q.to),
-        rentFeeSun: await rentQuote(energy),
+        // Своей энергии уже хватает: арендовать нечего.
+        rentFeeSun: energyToBurn > 0 ? await affordableRentQuote(energyToBurn) : null,
         trusted: store.isTrusted(q.to),
         similarTo: findSimilar(q.to, store.knownAddresses()),
       };
@@ -308,6 +334,58 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         }
       }
       return { txID: v.txID };
+    });
+
+    // ---- перевод TRX (например, пополнить баланс сервиса аренды энергии) ----
+    /** Байты простого перевода TRX: бесплатной пропускной способности (600 в сутки) обычно хватает. */
+    const TRX_TRANSFER_BYTES = 270;
+    /** Проверки перед отправкой TRX: комиссия, активирован ли получатель, хватит ли баланса. */
+    api.get('/trx/precheck', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const q = z.object({ to: z.string(), amount: z.string().regex(/^\d+$/) }).parse(req.query);
+      if (!isTronAddress(q.to)) return reply.code(400).send({ error: 'Неверный адрес получателя' });
+      if (q.to === a) return reply.code(400).send({ error: 'Это ваш собственный адрес' });
+      if (q.to === config.usdtContract) return reply.code(400).send({ error: 'Это адрес контракта USDT, а не кошелька. Перевод туда потеряется.' });
+      const res = await tron.getResources(a);
+      const acc = await tron.getAccount(a, config.usdtContract);
+      const recipient = await tron.getAccount(q.to, config.usdtContract).catch(() => null);
+      const recipientActivated = recipient ? recipient.activated : true;
+      // Новый адрес: 1 TRX за создание аккаунта + 0.1 TRX; иначе только пропускная способность, если своей нет.
+      const feeSun = recipientActivated ? (res.bandwidth >= TRX_TRANSFER_BYTES ? 0 : TRX_TRANSFER_BYTES * 1000) : 1_100_000;
+      return {
+        feeSun,
+        trxSun: acc.trxSun.toString(),
+        enough: acc.trxSun >= BigInt(q.amount) + BigInt(feeSun),
+        recipientActivated,
+        contactName: store.contactName(q.to),
+        trusted: store.isTrusted(q.to),
+        similarTo: findSimilar(q.to, store.knownAddresses()),
+      };
+    });
+
+    /** Приём подписанного в Mini App перевода TRX: проверка и отправка в сеть. В историю USDT не попадает. */
+    api.post('/trx/broadcast', async (req, reply) => {
+      const a = needAddr(reply);
+      if (!a) return;
+      const tx = (req.body as { tx?: SignedTx }).tx;
+      let v;
+      try {
+        v = verifySignedTrxTransfer(tx as SignedTx, a);
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+      const r = await tron.broadcast(tx!);
+      if (!r.ok) return reply.code(502).send({ error: r.message ?? 'broadcast failed' });
+      req.log.info(`trx transfer ${v.txID}: ${v.amountSun} sun -> ${v.to}`);
+      return { txID: v.txID };
+    });
+
+    api.get('/trx/status/:hash', async (req) => {
+      const { hash } = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.params);
+      const info = await tron.getTxInfo(hash);
+      if (!info.found) return { status: 'pending' };
+      return { status: info.success ? 'confirmed' : 'failed', failReason: info.failReason ?? null, feeSun: info.feeSun ?? null };
     });
 
     /** Статус транзакции прямо из сети (быстрее, чем ждать наблюдателя). */

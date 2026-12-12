@@ -66,7 +66,26 @@ const MIGRATIONS: string[] = [
   // v3: метки контактов и белый список
   `ALTER TABLE contacts ADD COLUMN label TEXT;
    ALTER TABLE contacts ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0;`,
+  // v4: очередь уведомлений бота: сообщение удаляется только после успешной отправки
+  `CREATE TABLE IF NOT EXISTS outbox (
+     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+     text       TEXT NOT NULL,
+     tx_hash    TEXT,
+     created_at INTEGER NOT NULL,
+     attempts   INTEGER NOT NULL DEFAULT 0,
+     last_error TEXT
+   );`,
 ];
+
+/** Уведомление, которое ещё не доставлено в Telegram. */
+export interface OutboxRow {
+  id: number;
+  text: string;
+  tx_hash: string | null;
+  created_at: number;
+  attempts: number;
+  last_error: string | null;
+}
 
 export class Store {
   readonly db: DatabaseSync;
@@ -87,6 +106,19 @@ export class Store {
       this.db.exec(MIGRATIONS[v]!);
       v++;
       this.db.prepare('UPDATE schema_version SET v = ?').run(v);
+    }
+  }
+
+  /** Несколько изменений одним действием: либо применятся все, либо ни одно. */
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try {
+      const r = fn();
+      this.db.exec('COMMIT');
+      return r;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
     }
   }
 
@@ -189,15 +221,63 @@ export class Store {
     return this.db.prepare(`SELECT * FROM transactions WHERE status = 'pending'`).all() as unknown as TxRow[];
   }
 
-  /** Все адреса, на которые мы уже отправляли (подтверждённо), плюс контакты. */
+  /**
+   * Все адреса, на которые мы отправляли, плюс контакты. Ещё не подтверждённые переводы тоже считаются:
+   * подделка под получателя приходит через считаные секунды после отправки.
+   */
   trustedAddresses(): string[] {
     const rows = this.db
       .prepare(
         `SELECT address AS a FROM contacts
-         UNION SELECT counterparty AS a FROM transactions WHERE direction = 'out' AND status = 'confirmed'`,
+         UNION SELECT counterparty AS a FROM transactions WHERE direction = 'out' AND status IN ('pending', 'confirmed')`,
       )
       .all() as { a: string }[];
     return rows.map((r) => r.a);
+  }
+
+  /**
+   * Те же адреса с моментом, с которого они нам знакомы (первая отправка или добавление в контакты).
+   * Для перепроверки старых входящих: сравниваем только с тем, что было известно на тот момент.
+   */
+  trustedSince(): Array<{ address: string; since: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT a AS address, MIN(since) AS since FROM (
+           SELECT address AS a, created_at AS since FROM contacts
+           UNION ALL
+           SELECT counterparty AS a, time AS since FROM transactions WHERE direction = 'out' AND status IN ('pending', 'confirmed')
+         ) GROUP BY a`,
+      )
+      .all() as Array<{ address: string; since: number }>;
+    return rows.map((r) => ({ address: r.address, since: Number(r.since) }));
+  }
+
+  /** Входящие, которые пока не помечены как подозрительные (для перепроверки по новым правилам). */
+  unflaggedIncoming(): TxRow[] {
+    return this.db.prepare(`SELECT * FROM transactions WHERE direction = 'in' AND suspicious = 0 ORDER BY time`).all() as unknown as TxRow[];
+  }
+  setSuspicious(hash: string, suspicious: boolean) {
+    this.db.prepare('UPDATE transactions SET suspicious = ? WHERE tx_hash = ?').run(suspicious ? 1 : 0, hash);
+  }
+
+  // ---- очередь уведомлений ----
+  outboxAdd(text: string, txHash: string | null = null, now = Date.now()): number {
+    const r = this.db.prepare('INSERT INTO outbox (text, tx_hash, created_at) VALUES (?, ?, ?)').run(text, txHash, now);
+    return Number(r.lastInsertRowid);
+  }
+  outboxPending(): OutboxRow[] {
+    return this.db.prepare('SELECT * FROM outbox ORDER BY id').all() as unknown as OutboxRow[];
+  }
+  outboxDelete(id: number) {
+    this.db.prepare('DELETE FROM outbox WHERE id = ?').run(id);
+  }
+  outboxFailed(id: number, error: string) {
+    this.db.prepare('UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?').run(error.slice(0, 500), id);
+  }
+  /** Сколько уведомлений не удаётся доставить дольше olderThanMs. */
+  outboxStuck(olderThanMs: number, now = Date.now()): number {
+    const r = this.db.prepare('SELECT count(*) AS n FROM outbox WHERE created_at <= ? AND attempts > 0').get(now - olderThanMs) as { n: number };
+    return Number(r.n);
   }
 
   hasSentTo(address: string): boolean {
@@ -226,13 +306,13 @@ export class Store {
   isTrusted(address: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM contacts WHERE address = ? AND trusted = 1').get(address);
   }
-  /** Известные адреса с именами: контакты и те, на которые уже отправляли. Для поиска похожих. */
+  /** Известные адреса с именами: контакты и те, на которые уже отправляли (в том числе только что). Для поиска похожих. */
   knownAddresses(): Array<{ address: string; name: string | null }> {
     const rows = this.db
       .prepare(
         `SELECT c.address AS address, c.name AS name FROM contacts c
          UNION SELECT t.counterparty AS address, NULL AS name FROM transactions t
-           WHERE t.direction = 'out' AND t.status = 'confirmed' AND t.counterparty NOT IN (SELECT address FROM contacts)`,
+           WHERE t.direction = 'out' AND t.status IN ('pending', 'confirmed') AND t.counterparty NOT IN (SELECT address FROM contacts)`,
       )
       .all() as Array<{ address: string; name: string | null }>;
     return rows;

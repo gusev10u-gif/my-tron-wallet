@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Tx } from '../lib/api';
 import { fmt } from '../lib/money';
 import { useWallet } from '../wallet-context';
-import { Addr, Banner, Top, alertMsg } from '../ui';
+import { Addr, Banner, Top, alertMsg, hashQuery, navigate } from '../ui';
 import { tg } from '../lib/telegram';
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
@@ -40,7 +40,7 @@ function TxDetails({ t, onClose, onSaved }: { t: Tx; onClose: () => void; onSave
   return (
     <div>
       <Top title={t.direction === 'in' ? 'Получено' : 'Отправлено'} back={null} />
-      {t.suspicious && <Banner kind="danger">Мелкий перевод с адреса, похожего на ваш или знакомый. Это частый приём подмены адреса: не копируйте этот адрес из истории.</Banner>}
+      {t.suspicious && <Banner kind="danger">Перевод с адреса, похожего на ваш или знакомый: начало и конец совпадают, середина другая. Это частый приём подмены адреса: не копируйте этот адрес из истории.</Banner>}
       <div className="card">
         <div className="big">{t.direction === 'in' ? '+' : '−'}{fmt(t.amountRaw)} USDT</div>
         <p className="hint">{new Date(t.time).toLocaleString('ru-RU')}</p>
@@ -100,6 +100,14 @@ export function History() {
     const t = setTimeout(() => api.transactions({ direction: dir || undefined, q: q || undefined, from, limit: 500 }).then(setTxs).catch(() => undefined), 250);
     return () => clearTimeout(t);
   }, [dir, q, period]);
+
+  // Переход с главного экрана: history?tx=<hash> сразу открывает операцию.
+  const wanted = hashQuery().get('tx');
+  useEffect(() => {
+    if (!wanted || open) return;
+    const t = txs.find((x) => x.hash === wanted);
+    if (t) { setOpen(t); navigate('history'); }
+  }, [wanted, txs]);
 
   if (open) return <TxDetails t={open} onClose={() => setOpen(null)} onSaved={(u) => { setTxs(txs.map((x) => (x.hash === u.hash ? u : x))); setOpen(null); }} />;
 

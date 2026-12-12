@@ -412,7 +412,7 @@ export function Send() {
               <span className="radio" />
               <span style={{ flex: 1 }}>
                 <span className="fee"><b>Аренда энергии</b><b>≈ {fmt(pc.rentFeeSun * n)} TRX</b></span>
-                <span className="hint">Дешевле в {(pc.feeSun / pc.rentFeeSun).toFixed(1).replace('.', ',')} раза. Энергия арендуется на ваш адрес за пару секунд до подписи.</span>
+                <span className="hint">Дешевле в {(pc.feeSun / pc.rentFeeSun).toFixed(1).replace('.', ',')} раза. Энергия арендуется на ваш адрес за несколько секунд до подписи, оплата с баланса CatFee.</span>
               </span>
             </button>
           )}

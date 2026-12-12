@@ -60,3 +60,39 @@ describe('verifySignedTransfer', () => {
     expect(() => verifySignedTransfer(forged, acc.address, USDT)).toThrow();
   });
 });
+
+describe('verifySignedTrxTransfer', async () => {
+  const { TronWeb } = await import('tronweb');
+  const { verifySignedTrxTransfer, verifySignedTransfer: verifyUsdt } = await import('../src/tron.js');
+  const offline = new TronWeb({ fullHost: 'http://127.0.0.1:1' });
+  const pk = '1'.repeat(64);
+  const me = TronWeb.address.fromPrivateKey(pk) as string;
+  const other = TronWeb.address.fromPrivateKey('2'.repeat(64)) as string;
+  const TO = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const header = () => ({ ref_block_bytes: 'abcd', ref_block_hash: '0123456789abcdef', timestamp: Date.now(), expiration: Date.now() + 60_000 });
+  const build = async (to: string, amount: number, from = me, key = pk) =>
+    (await offline.trx.sign(await offline.transactionBuilder.sendTrx(to, amount, from, { blockHeader: header() } as never), key, false, key !== pk || from !== me)) as never;
+
+  it('accepts our own signed TRX transfer', async () => {
+    const v = verifySignedTrxTransfer(await build(TO, 50_000_000), me);
+    expect(v).toMatchObject({ to: TO, amountSun: 50_000_000n });
+    expect(v.txID).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('rejects a foreign sender, a foreign signature, tampering, expiry and non-TRX transactions', async () => {
+    await expect(async () => verifySignedTrxTransfer(await build(TO, 1_000_000, other, '2'.repeat(64)), me)).rejects.toThrow(/Отправитель/);
+    await expect(async () => verifySignedTrxTransfer(await build(TO, 1_000_000, me, '2'.repeat(64)), me)).rejects.toThrow(/Подпись/);
+    const tx = (await build(TO, 1_000_000)) as { txID: string; raw_data_hex: string };
+    expect(() => verifySignedTrxTransfer({ ...tx, raw_data_hex: tx.raw_data_hex.replace(/.$/, (c) => (c === '0' ? '1' : '0')) } as never, me)).toThrow(/txID/);
+    expect(() => verifySignedTrxTransfer(tx as never, me, Date.now() + 120_000)).toThrow(/просрочена/);
+    // перевод TRX не проходит как USDT и наоборот
+    expect(() => verifyUsdt(tx as never, me, 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf')).toThrow();
+    const { transaction } = await offline.transactionBuilder.triggerSmartContract(
+      'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf', 'transfer(address,uint256)',
+      { feeLimit: 30_000_000, callValue: 0, txLocal: true, blockHeader: header() } as never,
+      [{ type: 'address', value: TO }, { type: 'uint256', value: '1000000' }], me,
+    );
+    const usdt = await offline.trx.sign(transaction, pk);
+    expect(() => verifySignedTrxTransfer(usdt as never, me)).toThrow(/не перевод TRX/);
+  });
+});

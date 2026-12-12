@@ -57,6 +57,8 @@ export function Home() {
 
   const pending = loadPendingRest();
   const lowTrx = bal && Number(bal.trxSun) / 1e6 < w.state.trxLowThreshold;
+  /** На балансе сервиса аренды осталось меньше чем на 3 перевода */
+  const lowRent = !!bal && bal.rentBalanceSun != null && (bal.transfersLeftRent ?? 0) < 3;
   const mismatch = w.localAddress && w.state.address && w.localAddress !== w.state.address;
 
   const sendMyAddress = async (p: Peer) => {
@@ -106,8 +108,18 @@ export function Home() {
           <button style={{ marginTop: 8 }} onClick={() => navigate('send?resume=1')}>Перейти к остатку</button>
         </Banner>
       )}
+      {!!bal?.undeliveredNotices && (
+        <Banner kind="warn">
+          Бот не может доставить уведомления в Telegram (в очереди: {bal.undeliveredNotices}). Операции в истории ниже верны. Напишите боту /test: если ответа нет, бот остановлен или заблокирован в Telegram.
+        </Banner>
+      )}
       {mismatch && <Banner kind="danger">Адрес на сервере (<Addr a={w.state.address!} />) не совпадает с адресом из ключа на телефоне.</Banner>}
       {!w.canSign && <Banner kind="warn">Здесь нет защищённого хранилища (например, Telegram Desktop): только просмотр. Отправка — с телефона.</Banner>}
+
+      <div className="card" style={{ paddingTop: 6, paddingBottom: 6 }}>
+        <div className="between" style={{ paddingTop: 6 }}><h2>Последние операции</h2><button className="link" onClick={() => navigate('history')}>Все</button></div>
+        {txs.length ? txs.map((t) => <TxItem key={t.hash} t={t} hide={hidden} onOpen={(x) => navigate(`history?tx=${x.hash}`)} />) : <p className="hint" style={{ padding: '8px 0 12px' }}>Операций пока нет.</p>}
+      </div>
 
       {bal && (
         <div className="card">
@@ -115,9 +127,17 @@ export function Home() {
           <div className={`trx-meter${lowTrx ? ' low' : ''}`}><i style={{ width: `${Math.min(100, (bal.transfersLeftRent ?? bal.transfersLeft) / 20 * 100)}%` }} /></div>
           <p className="hint" style={{ marginTop: 8 }}>
             Хватит примерно на {bal.transfersLeft} {plural(bal.transfersLeft)} со сжиганием TRX
-            {bal.transfersLeftRent != null ? ` или на ${bal.transfersLeftRent} с арендой энергии` : ''}. Перевод больше 10 000 USDT идёт с тестом, это 2 перевода.
+            . Перевод больше 10 000 USDT идёт с тестом, это 2 перевода.
           </p>
+          {bal.rentFeeSun != null && (
+            <p className="hint" style={{ marginTop: 6, color: lowRent ? 'var(--danger)' : undefined }}>
+              Аренда энергии: ≈ {fmt(bal.rentFeeSun)} TRX за перевод
+              {bal.rentBalanceSun != null ? `, на балансе CatFee ${fmt(bal.rentBalanceSun)} TRX, хватит на ${bal.transfersLeftRent} ${plural(bal.transfersLeftRent ?? 0)}` : ''}.
+              {lowRent ? ' Пополните баланс CatFee, иначе комиссия пойдёт сжиганием TRX.' : ''}
+            </p>
+          )}
           {lowTrx && <p className="err" style={{ marginTop: 6 }}>TRX мало: пополните TRX на этот же адрес, иначе отправить USDT не получится. Бот тоже напомнит.</p>}
+          {w.canSign && <button className="secondary" style={{ marginTop: 10 }} onClick={() => navigate('send-trx')}>Отправить TRX</button>}
         </div>
       )}
       {bal && !bal.activated && <p className="hint">Адрес ещё не активирован: он активируется первым входящим переводом.</p>}
@@ -136,11 +156,6 @@ export function Home() {
           )}
         </div>
       )}
-
-      <div className="card" style={{ paddingTop: 6, paddingBottom: 6 }}>
-        <div className="between" style={{ paddingTop: 6 }}><h2>Операции</h2><button className="link" onClick={() => navigate('history')}>Все</button></div>
-        {txs.length ? txs.map((t) => <TxItem key={t.hash} t={t} hide={hidden} />) : <p className="hint" style={{ padding: '8px 0 12px' }}>Операций пока нет.</p>}
-      </div>
     </div>
   );
 }

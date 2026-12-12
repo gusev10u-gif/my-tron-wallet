@@ -11,6 +11,7 @@ import { Onboarding } from './screens/Onboarding';
 import { Home } from './screens/Home';
 import { Receive } from './screens/Receive';
 import { Send } from './screens/Send';
+import { SendTrx } from './screens/SendTrx';
 import { History } from './screens/History';
 import { Comments } from './screens/Comments';
 import { Contacts } from './screens/Contacts';
@@ -117,7 +118,7 @@ export function App() {
     lock: () => setLocked(true),
   };
 
-  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : <Home />;
+  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'send-trx' && ctx.canSign ? <SendTrx /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : <Home />;
   return <Ctx.Provider value={ctx}>{screen}</Ctx.Provider>;
 }
 

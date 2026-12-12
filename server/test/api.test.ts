@@ -163,3 +163,86 @@ describe('tx link to the payee', () => {
     expect((await app.inject({ method: 'POST', url: '/api/tg/tx-link', headers: h, payload: { id: '5', txId: 'c'.repeat(64) } })).statusCode).toBe(404);
   });
 });
+
+describe('energy rental', () => {
+  const A = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const h = { authorization: auth(111) };
+  const setup = async (energy: Record<string, unknown>, tron: Record<string, unknown>) => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', A);
+    return buildApi({ config, store, tron: tron as unknown as TronClient, energy: energy as never });
+  };
+
+  it('rents only the missing energy and skips when the address already has enough', async () => {
+    const rent = vi.fn(async () => ({ priceSun: 1_300_000 }));
+    let have = 10_000;
+    const app = await setup({ rent, quoteSun: async () => 1_300_000 }, { getResources: async () => ({ energy: have, bandwidth: 600 }) });
+    const r1 = await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65_000 } });
+    expect(r1.json()).toEqual({ ok: true, priceSun: 1_300_000 });
+    expect(rent).toHaveBeenCalledWith(A, 55_000);
+    have = 65_000; // повтор после сбоя: энергия уже пришла
+    const r2 = await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65_000 } });
+    expect(r2.json()).toEqual({ ok: true, priceSun: 0 });
+    expect(rent).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the provider message when renting fails', async () => {
+    const { EnergyError } = await import('../src/energy.js');
+    const app = await setup(
+      { rent: async () => { throw new EnergyError('На балансе CatFee не хватает TRX.', 201); }, quoteSun: async () => 1 },
+      { getResources: async () => ({ energy: 0, bandwidth: 600 }) },
+    );
+    const r = await app.inject({ method: 'POST', url: '/api/energy/rent', headers: h, payload: { energy: 65_000 } });
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toMatch(/CatFee/);
+  });
+});
+
+describe('trx transfer', () => {
+  const A = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const TO = 'TPkpJvSTQZJdSdAnyzzxiKNR1aMjA96Ldv';
+  const h = { authorization: auth(111) };
+
+  it('prechecks fee and balance, refuses garbage', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', A);
+    const broadcast = vi.fn();
+    const tron = {
+      broadcast,
+      getResources: async () => ({ energy: 0, bandwidth: 600 }),
+      getAccount: async (addr: string) => (addr === A ? { activated: true, trxSun: 60_000_000n, usdtRaw: 0n } : { activated: false, trxSun: 0n, usdtRaw: 0n }),
+    };
+    const app = await buildApi({ config, store, tron: tron as unknown as TronClient });
+    const ok = await app.inject({ url: `/api/trx/precheck?to=${TO}&amount=50000000`, headers: h });
+    expect(ok.json()).toMatchObject({ feeSun: 1_100_000, enough: true, recipientActivated: false, trxSun: '60000000' });
+    const tooMuch = await app.inject({ url: `/api/trx/precheck?to=${TO}&amount=59500000`, headers: h });
+    expect(tooMuch.json().enough).toBe(false);
+    expect((await app.inject({ url: `/api/trx/precheck?to=${A}&amount=1`, headers: h })).statusCode).toBe(400);
+    const bad = await app.inject({ method: 'POST', url: '/api/trx/broadcast', headers: h, payload: { tx: { raw_data_hex: 'zz' } } });
+    expect(bad.statusCode).toBe(400);
+    expect(broadcast).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'POST', url: '/api/trx/broadcast', payload: {} })).statusCode).toBe(401);
+  });
+});
+
+describe('недоставленные уведомления', () => {
+  it('баланс сообщает Mini App, сколько сообщений бота застряло дольше двух минут', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t');
+    const tron = {
+      getAccount: async () => ({ trxSun: 50_000_000n, usdtRaw: 100_000_000n, activated: true }),
+      getEnergyPriceSun: async () => 100,
+    } as unknown as TronClient;
+    const app = await buildApi({ config, store, tron });
+    const get = async () => (await app.inject({ url: '/api/balance', headers: { authorization: auth(111) } })).json();
+    expect((await get()).undeliveredNotices).toBe(0);
+    const fresh = store.outboxAdd('только что, ещё не пробовали');
+    const old = store.outboxAdd('старое, но ещё не пробовали', null, Date.now() - 10 * 60_000);
+    expect((await get()).undeliveredNotices).toBe(0);
+    store.outboxFailed(fresh, 'offline');
+    store.outboxFailed(old, 'offline');
+    expect((await get()).undeliveredNotices).toBe(1); // только то, что не уходит дольше двух минут
+    store.outboxDelete(old);
+    expect((await get()).undeliveredNotices).toBe(0);
+  });
+});
