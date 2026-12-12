@@ -108,6 +108,11 @@ export function Home() {
           <button style={{ marginTop: 8 }} onClick={() => navigate('send?resume=1')}>Перейти к остатку</button>
         </Banner>
       )}
+      {!!bal?.undeliveredNotices && (
+        <Banner kind="warn">
+          Бот не может доставить уведомления в Telegram (в очереди: {bal.undeliveredNotices}). Операции в истории ниже верны. Напишите боту /test: если ответа нет, бот остановлен или заблокирован в Telegram.
+        </Banner>
+      )}
       {mismatch && <Banner kind="danger">Адрес на сервере (<Addr a={w.state.address!} />) не совпадает с адресом из ключа на телефоне.</Banner>}
       {!w.canSign && <Banner kind="warn">Здесь нет защищённого хранилища (например, Telegram Desktop): только просмотр. Отправка — с телефона.</Banner>}
 

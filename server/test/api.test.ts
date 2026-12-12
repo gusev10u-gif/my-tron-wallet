@@ -224,3 +224,25 @@ describe('trx transfer', () => {
     expect((await app.inject({ method: 'POST', url: '/api/trx/broadcast', payload: {} })).statusCode).toBe(401);
   });
 });
+
+describe('недоставленные уведомления', () => {
+  it('баланс сообщает Mini App, сколько сообщений бота застряло дольше двух минут', async () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t');
+    const tron = {
+      getAccount: async () => ({ trxSun: 50_000_000n, usdtRaw: 100_000_000n, activated: true }),
+      getEnergyPriceSun: async () => 100,
+    } as unknown as TronClient;
+    const app = await buildApi({ config, store, tron });
+    const get = async () => (await app.inject({ url: '/api/balance', headers: { authorization: auth(111) } })).json();
+    expect((await get()).undeliveredNotices).toBe(0);
+    const fresh = store.outboxAdd('только что, ещё не пробовали');
+    const old = store.outboxAdd('старое, но ещё не пробовали', null, Date.now() - 10 * 60_000);
+    expect((await get()).undeliveredNotices).toBe(0);
+    store.outboxFailed(fresh, 'offline');
+    store.outboxFailed(old, 'offline');
+    expect((await get()).undeliveredNotices).toBe(1); // только то, что не уходит дольше двух минут
+    store.outboxDelete(old);
+    expect((await get()).undeliveredNotices).toBe(0);
+  });
+});

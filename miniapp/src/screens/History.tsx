@@ -40,7 +40,7 @@ function TxDetails({ t, onClose, onSaved }: { t: Tx; onClose: () => void; onSave
   return (
     <div>
       <Top title={t.direction === 'in' ? 'Получено' : 'Отправлено'} back={null} />
-      {t.suspicious && <Banner kind="danger">Мелкий перевод с адреса, похожего на ваш или знакомый. Это частый приём подмены адреса: не копируйте этот адрес из истории.</Banner>}
+      {t.suspicious && <Banner kind="danger">Перевод с адреса, похожего на ваш или знакомый: начало и конец совпадают, середина другая. Это частый приём подмены адреса: не копируйте этот адрес из истории.</Banner>}
       <div className="card">
         <div className="big">{t.direction === 'in' ? '+' : '−'}{fmt(t.amountRaw)} USDT</div>
         <p className="hint">{new Date(t.time).toLocaleString('ru-RU')}</p>

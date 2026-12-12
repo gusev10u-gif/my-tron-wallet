@@ -1,4 +1,4 @@
-import { Bot, InlineKeyboard, InputFile, type Context } from 'grammy';
+import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
 import QRCode from 'qrcode';
 import type { Config } from './config.js';
 import type { Store, TxRow } from './db.js';
@@ -8,6 +8,7 @@ import { getBalanceView } from './balance.js';
 import { formatTrx, formatUsdt, shortAddr } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
 import type { Notifier } from './notify.js';
+import { logError } from './safe-log.js';
 
 export interface BotDeps {
   config: Config;
@@ -17,10 +18,51 @@ export interface BotDeps {
   onAddressChanged?: (address: string) => Promise<void>;
   /** Сделать и прислать резервную копию базы прямо сейчас */
   runBackup?: () => Promise<void>;
+  /** Когда сервер в последний раз успешно опросил сеть TRON (unix мс) */
+  lastSyncAt?: () => number | null;
+  /** Другой адрес Bot API (свой сервер Bot API или проверка в тестах); по умолчанию api.telegram.org */
+  apiRoot?: string;
+}
+
+/** Telegram принимает в данных кнопки не больше 64 байт. */
+export const CALLBACK_DATA_MAX_BYTES = 64;
+
+/**
+ * Данные кнопки «Добавить метку». Хеш транзакции в hex сам занимает 64 символа, вместе с любым
+ * префиксом это больше лимита Telegram, и он отклоняет всё сообщение (BUTTON_DATA_INVALID).
+ * Поэтому хеш кладём в base64url: 43 символа, с префиксом 45 байт.
+ */
+export function labelData(txHash: string): string | null {
+  if (!/^[0-9a-fA-F]{64}$/.test(txHash)) return null;
+  return 'l:' + Buffer.from(txHash, 'hex').toString('base64url');
+}
+
+export function parseLabelData(data: string): string | null {
+  const m = /^l:([A-Za-z0-9_-]{43})$/.exec(data);
+  if (!m) return null;
+  const hex = Buffer.from(m[1]!, 'base64url').toString('hex');
+  return hex.length === 64 ? hex : null;
+}
+
+/** Кнопки под уведомлением об операции. */
+export function txKeyboard(txHash: string, explorerTx: string): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  const data = labelData(txHash);
+  if (data) kb.text('Добавить метку', data);
+  return kb.url('Tronscan', explorerTx + txHash);
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const LABEL_PROMPT = 'Метка для операции';
+
+/** «12 сек», «5 мин», «3 ч» */
+export function agoText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 90) return `${s} сек`;
+  const m = Math.round(s / 60);
+  if (m < 90) return `${m} мин`;
+  return `${Math.round(m / 60)} ч`;
+}
 
 export function isOwner(ctx: Pick<Context, 'from'>, ownerId: number): boolean {
   return ctx.from?.id === ownerId;
@@ -38,15 +80,44 @@ export function formatTxLine(t: TxRow, contactName: string | null): string {
 
 export function createBot(d: BotDeps) {
   const { config, store, tron } = d;
-  const bot = new Bot(config.BOT_TOKEN);
+  // Запрос к Telegram ждём не дольше минуты (по умолчанию у grammY 500 секунд): зависшее соединение
+  // иначе надолго остановило бы слежение за сетью, которое отправляет уведомления.
+  const bot = new Bot(config.BOT_TOKEN, { client: { timeoutSeconds: 60, ...(d.apiRoot ? { apiRoot: d.apiRoot } : {}) } });
   const appUrl = `${config.publicUrl}/`;
   const canWebApp = appUrl.startsWith('https://');
 
   // Доступ только у владельца: всем остальным — молчание.
+  // Сбой одного ответа не должен ронять обработку: в режиме webhook Telegram иначе повторяет то же сообщение.
   bot.use(async (ctx, next) => {
     if (!isOwner(ctx, config.OWNER_TELEGRAM_ID)) return;
-    await next();
+    try {
+      await next();
+    } catch (e) {
+      logError('bot: ошибка при обработке сообщения', e);
+    }
   });
+
+  /**
+   * Уведомление владельцу. Если Telegram отклонил само сообщение (400, например из-за кнопок),
+   * отправляем тот же текст без кнопок, со ссылкой: доставить текст важнее. Сбой сети и прочие
+   * ошибки пробрасываем, сообщение останется в очереди и уйдёт при следующей попытке.
+   */
+  const notify: Notifier = async (text, opts) => {
+    const hash = opts?.txHash;
+    if (!hash) {
+      await bot.api.sendMessage(config.OWNER_TELEGRAM_ID, text);
+      return;
+    }
+    try {
+      await bot.api.sendMessage(config.OWNER_TELEGRAM_ID, text, { reply_markup: txKeyboard(hash, config.explorerTx) });
+    } catch (e) {
+      if (!(e instanceof GrammyError) || e.error_code !== 400) throw e;
+      logError(`notify: Telegram отклонил сообщение с кнопками (${e.description}), отправляю без кнопок`);
+      await bot.api.sendMessage(config.OWNER_TELEGRAM_ID, `${text}\n${config.explorerTx}${hash}`, {
+        link_preview_options: { is_disabled: true },
+      });
+    }
+  };
 
   const openKb = (path = '') =>
     canWebApp ? new InlineKeyboard().webApp('Открыть кошелёк', appUrl + (path ? `#/${path}` : '')) : undefined;
@@ -69,7 +140,7 @@ export function createBot(d: BotDeps) {
     await ctx.reply(
       `Личный USDT-кошелёк (TRON).\n` +
         (a ? `Адрес: <code>${a}</code>` : 'Адрес ещё не задан: /address T… или создайте кошелёк в Mini App.') +
-        `\n\n/balance — баланс\n/receive — адрес и QR\n/send — отправить (в Mini App)\n/history — последние операции\n/export — выгрузка CSV/xlsx\n/contacts — контакты\n\nБот не хранит и никогда не спрашивает сид-фразу или PIN.` +
+        `\n\n/balance — баланс\n/receive — адрес и QR\n/send — отправить (в Mini App)\n/history — последние операции\n/export — выгрузка CSV/xlsx\n/contacts — контакты\n/test — проверить уведомления\n\nБот не хранит и никогда не спрашивает сид-фразу или PIN.` +
         net,
       { parse_mode: 'HTML', reply_markup: openKb() },
     );
@@ -199,6 +270,29 @@ export function createBot(d: BotDeps) {
     }
   });
 
+  // Проверка уведомлений: то же сообщение с теми же кнопками, что приходит о платеже.
+  bot.command('test', async (ctx) => {
+    const last = store.listTx({ limit: 1 })[0];
+    const syncAt = d.lastSyncAt?.() ?? null;
+    const sync =
+      syncAt === null
+        ? 'Сеть TRON после запуска ещё не опрошена.'
+        : `Сеть TRON опрошена ${agoText(Date.now() - syncAt)} назад.`;
+    const queued = store.outboxPending().length;
+    const text =
+      `🔔 Проверка уведомлений: бот на связи.\n${sync}\n` +
+      (queued ? `В очереди на отправку: ${queued}.\n` : '') +
+      (last
+        ? 'Кнопки ниже такие же, как под сообщением о платеже, и относятся к вашей последней операции.'
+        : 'Операций пока нет, поэтому это сообщение без кнопок.');
+    try {
+      await notify(text, last ? { txHash: last.tx_hash } : undefined);
+    } catch (e) {
+      logError('test: уведомление не отправлено', e);
+      await ctx.reply('Не получилось отправить проверочное уведомление. Причина записана в журнале сервера.');
+    }
+  });
+
   bot.command('contacts', async (ctx) => {
     const list = store.listContacts();
     const body = list.length
@@ -224,9 +318,11 @@ export function createBot(d: BotDeps) {
   });
 
   // «Добавить метку» под уведомлением → ответ с текстом метки
-  bot.callbackQuery(/^label:([0-9a-f]{64})$/, async (ctx) => {
+  bot.callbackQuery(/^l:[A-Za-z0-9_-]{43}$/, async (ctx) => {
     await ctx.answerCallbackQuery();
-    await ctx.reply(`${LABEL_PROMPT} ${ctx.match[1]}:\nНапишите метку ответом на это сообщение (например «Биржа»).`, {
+    const hash = parseLabelData(ctx.callbackQuery.data);
+    if (!hash) return;
+    await ctx.reply(`${LABEL_PROMPT} ${hash}:\nНапишите метку ответом на это сообщение (например «Биржа»).`, {
       reply_markup: { force_reply: true, input_field_placeholder: 'Метка' },
     });
   });
@@ -250,13 +346,7 @@ export function createBot(d: BotDeps) {
     await ctx.reply('Не понял команду. Список: /start');
   });
 
-  bot.catch((err) => console.error('bot error', err.error));
-
-  const notify: Notifier = async (text, opts) => {
-    const kb = new InlineKeyboard();
-    if (opts?.txHash) kb.text('Добавить метку', `label:${opts.txHash}`).url('Tronscan', config.explorerTx + opts.txHash);
-    await bot.api.sendMessage(config.OWNER_TELEGRAM_ID, text, { reply_markup: opts?.txHash ? kb : undefined });
-  };
+  bot.catch((err) => logError('bot error', err.error));
 
   return { bot, notify };
 }
@@ -269,5 +359,6 @@ export const BOT_COMMANDS = [
   { command: 'export', description: 'Выгрузка CSV / xlsx' },
   { command: 'contacts', description: 'Контакты' },
   { command: 'backup', description: 'Резервная копия базы' },
+  { command: 'test', description: 'Проверить уведомления' },
   { command: 'address', description: 'Адрес кошелька' },
 ];

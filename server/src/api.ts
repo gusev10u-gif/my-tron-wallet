@@ -15,6 +15,7 @@ import { EnergyError, type EnergyRenter } from './energy.js';
 import { RateService } from './rate.js';
 import { looksLikeAddress } from './poisoning.js';
 import { TYPICAL_TRANSFER_ENERGY } from './balance.js';
+import { errSerializer } from './safe-log.js';
 
 export interface ApiDeps {
   config: Config;
@@ -88,7 +89,11 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     const b = await rentBalance();
     return b != null && b < q ? null : q;
   };
-  const app = Fastify({ logger: { level: 'info', redact: ['req.headers.authorization'] }, bodyLimit: 64 * 1024 });
+  // Ошибки пишем через errSerializer: в объектах ошибок Telegram встречается токен бота.
+  const app = Fastify({
+    logger: { level: 'info', redact: ['req.headers.authorization'], serializers: { err: errSerializer } },
+    bodyLimit: 64 * 1024,
+  });
 
   app.get('/healthz', async () => ({ ok: true }));
 
@@ -198,6 +203,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
         rentFeeSun,
         rentBalanceSun,
         transfersLeftRent: rentFeeSun ? Math.floor((rentBalanceSun ?? Number(v.trxSun)) / rentFeeSun) : null,
+        // Сообщения бота, которые не удаётся доставить дольше двух минут: Mini App покажет предупреждение.
+        undeliveredNotices: store.outboxStuck(2 * 60_000),
       };
     });
 

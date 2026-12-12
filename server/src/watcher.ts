@@ -1,8 +1,9 @@
-import type { Store } from './db.js';
+import type { Store, TxRow } from './db.js';
 import type { TronClient } from './tron.js';
-import { isSuspiciousIncoming } from './poisoning.js';
+import { lookalikeOf, showPair } from './poisoning.js';
 import { formatTrx, formatUsdt, shortAddr } from './money.js';
 import type { Notifier } from './notify.js';
+import { redact } from './safe-log.js';
 
 export interface WatcherDeps {
   store: Store;
@@ -11,40 +12,155 @@ export interface WatcherDeps {
   trxLowThresholdSun: bigint;
   notify: Notifier;
   log?: (msg: string, err?: unknown) => void;
+  /** Часы (для тестов) */
+  now?: () => number;
 }
 
-/** Опрашивает сеть: новые переводы USDT, статусы исходящих, остаток TRX. */
+/** Недоставленное уведомление повторяем двое суток, потом снимаем с очереди: оно уже неактуально. */
+export const OUTBOX_TTL_MS = 48 * 3600_000;
+/** Если сообщение ушло позже чем через столько, дописываем, на сколько оно задержалось. */
+export const DELAY_NOTE_MS = 2 * 60_000;
+/** Каждый опрос заново смотрит последние минуты: индексатор TronGrid иногда отдаёт перевод с опозданием. */
+export const SYNC_OVERLAP_MS = 5 * 60_000;
+/** Исходящий, который подтвердился в сети, но детали по нему не удаётся получить дольше этого срока. */
+const PENDING_FALLBACK_MS = 10 * 60_000;
+
+function delayText(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  if (min < 90) return `${min} мин`;
+  return `${Math.round(min / 60)} ч`;
+}
+
+/** Предупреждение о входящем, похожем на подмену адреса. lookalike: знакомый адрес, под который подделан отправитель. */
+export function poisonText(store: Store, from: string, amount: bigint | string, lookalike: string | null, self: string | null): string {
+  const sum = `${formatUsdt(amount)} USDT`;
+  if (!lookalike) {
+    return (
+      `⚠️ Подозрительный входящий перевод ${sum} от ${shortAddr(from)}.\n` +
+      'Пустые переводы подбрасывают в историю, чтобы вы скопировали оттуда чужой адрес. Не копируйте адрес из этой операции.'
+    );
+  }
+  const [fake, real] = showPair(from, lookalike);
+  const name = store.contactName(lookalike);
+  const whose = lookalike === self ? 'ваш собственный адрес' : name ? `адрес контакта «${name}»` : 'адрес, на который вы переводили';
+  return (
+    `⚠️ Похоже на подмену адреса: пришло ${sum} с адреса, подделанного под ${whose}.\n` +
+    `Подделка: ${fake}\nНастоящий: ${real}\n` +
+    'Начало и конец совпадают, середина другая. Не копируйте адрес из этой операции: перевод на него уйдёт мошеннику.'
+  );
+}
+
+/**
+ * Перепроверяет старые входящие по текущим правилам (после их усиления) и помечает подделки.
+ * Сравнивает только с адресами, которые были знакомы на момент перевода. Возвращает текст сводки
+ * для владельца или null, если ничего нового не нашлось.
+ */
+export function rescanSuspicious(store: Store): string | null {
+  const self = store.walletAddress;
+  const known = store.trustedSince();
+  const knownNow = new Set(known.map((k) => k.address));
+  const found: Array<{ tx: TxRow; lookalike: string }> = [];
+  for (const tx of store.unflaggedIncoming()) {
+    // Адрес, на который владелец сам переводил или который сам записал в контакты, подделкой не считаем.
+    if (knownNow.has(tx.counterparty) || tx.counterparty === self) continue;
+    const before = known.filter((k) => k.since <= tx.time).map((k) => k.address);
+    if (self) before.push(self);
+    const lookalike = lookalikeOf(tx.counterparty, BigInt(tx.amount_raw), before);
+    if (!lookalike) continue;
+    store.setSuspicious(tx.tx_hash, true);
+    found.push({ tx, lookalike });
+  }
+  if (!found.length) return null;
+  const lines = found.slice(-10).map(({ tx, lookalike }) => {
+    const [fake, real] = showPair(tx.counterparty, lookalike);
+    const name = store.contactName(lookalike);
+    const whose = lookalike === self ? `ваш адрес ${real}` : name ? `«${name}» ${real}` : real;
+    const when = new Date(tx.time).toISOString().slice(0, 16).replace('T', ' ');
+    return `• ${when} UTC: ${formatUsdt(tx.amount_raw)} USDT с ${fake}, подделка под ${whose}`;
+  });
+  return (
+    `⚠️ Перепроверил старые входящие по усиленным правилам. Похожи на подмену адреса: ${found.length}.\n\n` +
+    (found.length > 10 ? `Последние 10:\n` : '') +
+    lines.join('\n') +
+    '\n\nВ истории они теперь помечены как подозрительные и не входят в итоги. USDT на эти адреса с этого кошелька не уходили. ' +
+    'Не копируйте их из истории: перевод уйдёт мошеннику.'
+  );
+}
+
+/** Опрашивает сеть: новые переводы USDT, статусы исходящих, остаток TRX. Сообщения владельцу идут через очередь. */
 export class Watcher {
   private timer?: NodeJS.Timeout;
   private running = false;
+  private stopped = false;
+  private readonly failures = new Map<string, { count: number; message: string }>();
+  /** Сообщения, которые Telegram отверг несколько раз: следующая попытка не раньше этого времени */
+  private readonly retryAt = new Map<number, number>();
+  /** Когда в последний раз удалось получить переводы из сети (unix мс) */
+  lastSyncAt: number | null = null;
 
   constructor(private readonly d: WatcherDeps) {}
 
+  private now(): number {
+    return this.d.now ? this.d.now() : Date.now();
+  }
+
   start(intervalSec: number) {
+    this.stopped = false;
     const loop = async () => {
-      await this.tick();
-      this.timer = setTimeout(loop, intervalSec * 1000);
+      try {
+        await this.tick();
+      } finally {
+        // что бы ни случилось на проходе, следующий должен состояться
+        if (!this.stopped) this.timer = setTimeout(loop, intervalSec * 1000);
+      }
     };
     void loop();
   }
 
   stop() {
+    this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
   }
 
+  /**
+   * Один проход. Шаги независимы: сбой одного (сеть TRON, Telegram) не отменяет остальные,
+   * а уведомления сначала попадают в очередь в базе и удаляются из неё только после доставки.
+   */
   async tick(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
       const address = this.d.store.walletAddress;
-      if (!address) return;
-      await this.syncTransfers(address);
-      await this.checkPending();
-      await this.checkTrx(address);
+      if (address) {
+        if (await this.step('новые переводы', () => this.syncTransfers(address))) this.lastSyncAt = this.now();
+        await this.step('статусы исходящих', () => this.checkPending());
+        await this.step('остаток TRX', () => this.checkTrx(address));
+      }
+      await this.step('отправка уведомлений', () => this.flushOutbox());
     } catch (e) {
-      this.d.log?.('watcher tick failed', e);
+      // сюда попадает только сбой вне шагов (например, чтение адреса из базы)
+      this.d.log?.('watcher: проход прерван', e);
     } finally {
       this.running = false;
+    }
+  }
+
+  /** Выполняет шаг; одинаковый сбой подряд пишет в журнал один раз, восстановление тоже отмечает. */
+  private async step(name: string, fn: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await fn();
+      const f = this.failures.get(name);
+      if (f) {
+        this.failures.delete(name);
+        this.d.log?.(`watcher: «${name}» снова работает, сбоев подряд было ${f.count}`);
+      }
+      return true;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      const f = this.failures.get(name);
+      if (!f || f.message !== message) this.d.log?.(`watcher: «${name}» не выполнено`, e);
+      this.failures.set(name, { count: (f?.count ?? 0) + 1, message });
+      return false;
     }
   }
 
@@ -54,9 +170,9 @@ export class Watcher {
     const cursorKey = `cursor:${address}`;
     const cursor = store.getSetting(cursorKey);
     const initial = cursor === null;
-    const since = initial ? 0 : Number(cursor);
+    const since = initial ? 0 : Math.max(0, Number(cursor) - SYNC_OVERLAP_MS);
     const transfers = await tron.getTrc20Transfers(address, usdtContract, since);
-    let maxTs = since;
+    let maxTs = initial ? 0 : Number(cursor) - 1;
     let added = 0;
     for (const t of transfers) {
       maxTs = Math.max(maxTs, t.block_timestamp);
@@ -67,37 +183,55 @@ export class Watcher {
       const amount = BigInt(t.value);
       const existing = store.getTx(t.transaction_id);
       if (existing) {
-        if (existing.status === 'pending') store.updateTxChain(t.transaction_id, { status: 'confirmed', time: t.block_timestamp });
+        // Отправленное из Mini App доводит до конца checkPending: там комиссия и сообщение «Отправлено».
+        // Если детали не удаётся получить слишком долго, отмечаем подтверждение по списку переводов.
+        if (existing.status === 'pending' && this.now() - t.block_timestamp > PENDING_FALLBACK_MS) {
+          const to = store.contactName(existing.counterparty) ?? shortAddr(existing.counterparty);
+          store.transaction(() => {
+            store.updateTxChain(t.transaction_id, { status: 'confirmed', time: t.block_timestamp });
+            store.outboxAdd(`✅ Отправлено ${formatUsdt(existing.amount_raw)} USDT → ${to}`, t.transaction_id, this.now());
+          });
+        }
         continue;
       }
       const direction = isOut ? 'out' : 'in';
       const counterparty = isOut ? t.to : t.from;
-      const suspicious = direction === 'in' && isSuspiciousIncoming(counterparty, amount, store.trustedAddresses(), address);
-      const fresh = store.insertTx({
-        tx_hash: t.transaction_id,
-        time: t.block_timestamp,
-        direction,
-        counterparty,
-        amount_raw: amount.toString(),
-        fee_sun: null,
-        energy_used: null,
-        status: 'confirmed',
-        block: null,
-        suspicious: suspicious ? 1 : 0,
+      const lookalike = direction === 'in' ? lookalikeOf(counterparty, amount, [...store.trustedAddresses(), address]) : null;
+      const suspicious = direction === 'in' && (amount === 0n || lookalike !== null);
+      // Текст готовим до записи операции: запись и постановка сообщения в очередь идут одним действием,
+      // без ожидания сети между ними, иначе сбой оставил бы операцию без уведомления.
+      let text: string | null = null;
+      if (!initial && direction === 'in') {
+        if (suspicious) {
+          text = poisonText(store, counterparty, amount, lookalike, address);
+        } else {
+          const name = store.contactName(counterparty);
+          const from = name ? `${name} (${shortAddr(counterparty)})` : shortAddr(counterparty);
+          text = `⬇️ Получено ${formatUsdt(amount)} USDT\nОт: ${from}${await this.balanceLine(address)}`;
+        }
+      }
+      const fresh = store.transaction(() => {
+        const inserted = store.insertTx({
+          tx_hash: t.transaction_id,
+          time: t.block_timestamp,
+          direction,
+          counterparty,
+          amount_raw: amount.toString(),
+          fee_sun: null,
+          energy_used: null,
+          status: 'confirmed',
+          block: null,
+          suspicious: suspicious ? 1 : 0,
+        });
+        if (inserted && text) store.outboxAdd(text, t.transaction_id, this.now());
+        return inserted;
       });
       if (!fresh) continue;
       added++;
-      if (direction === 'out') await this.fillOutgoingDetails(t.transaction_id);
-      if (!initial && direction === 'in') {
-        const name = store.contactName(counterparty);
-        const from = name ? `${name} (${shortAddr(counterparty)})` : shortAddr(counterparty);
-        const text = suspicious
-          ? `⚠️ Подозрительный входящий перевод ${formatUsdt(amount)} USDT от ${from}.\nАдрес похож на один из ваших — это может быть подмена адреса. Не копируйте его из истории.`
-          : `⬇️ Получено ${formatUsdt(amount)} USDT\nОт: ${from}${await this.balanceLine(address)}`;
-        await this.d.notify(text, { txHash: t.transaction_id });
-      }
+      // Комиссия исходящего: приятное дополнение, её сбой не должен останавливать разбор остальных переводов.
+      if (direction === 'out') await this.fillOutgoingDetails(t.transaction_id).catch(() => undefined);
     }
-    // +1 мс, чтобы не получать последнюю запись повторно
+    // +1 мс, чтобы граница не сдвигалась назад
     if (transfers.length) store.setSetting(cursorKey, String(maxTs + 1));
     else if (initial) store.setSetting(cursorKey, '0');
     return added;
@@ -133,27 +267,29 @@ export class Watcher {
       const info = await tron.getTxInfo(tx.tx_hash);
       if (!info.found) {
         // транзакция с истёкшим сроком (60 с) и не попавшая в блок уже не пройдёт
-        if (Date.now() - tx.time > 5 * 60_000) {
-          store.updateTxChain(tx.tx_hash, { status: 'failed', fail_reason: 'Не попала в блок (истёк срок)' });
-          await this.d.notify(`❌ Перевод ${formatUsdt(tx.amount_raw)} USDT не прошёл: не попал в блок.`, { txHash: tx.tx_hash });
+        if (this.now() - tx.time > 5 * 60_000) {
+          store.transaction(() => {
+            store.updateTxChain(tx.tx_hash, { status: 'failed', fail_reason: 'Не попала в блок (истёк срок)' });
+            store.outboxAdd(`❌ Перевод ${formatUsdt(tx.amount_raw)} USDT не прошёл: не попал в блок.`, tx.tx_hash, this.now());
+          });
         }
         continue;
       }
-      store.updateTxChain(tx.tx_hash, {
-        status: info.success ? 'confirmed' : 'failed',
-        block: info.blockNumber,
-        fee_sun: info.feeSun,
-        energy_used: info.energyUsage,
-        time: info.blockTimestamp,
-        fail_reason: info.failReason ?? null,
-      });
       const to = store.contactName(tx.counterparty) ?? shortAddr(tx.counterparty);
-      await this.d.notify(
-        info.success
-          ? `✅ Отправлено ${formatUsdt(tx.amount_raw)} USDT → ${to}\nКомиссия: ${formatTrx(info.feeSun ?? 0)} TRX`
-          : `❌ Перевод ${formatUsdt(tx.amount_raw)} USDT → ${to} не прошёл: ${info.failReason}\nСписано комиссии: ${formatTrx(info.feeSun ?? 0)} TRX`,
-        { txHash: tx.tx_hash },
-      );
+      const text = info.success
+        ? `✅ Отправлено ${formatUsdt(tx.amount_raw)} USDT → ${to}\nКомиссия: ${formatTrx(info.feeSun ?? 0)} TRX`
+        : `❌ Перевод ${formatUsdt(tx.amount_raw)} USDT → ${to} не прошёл: ${info.failReason}\nСписано комиссии: ${formatTrx(info.feeSun ?? 0)} TRX`;
+      store.transaction(() => {
+        store.updateTxChain(tx.tx_hash, {
+          status: info.success ? 'confirmed' : 'failed',
+          block: info.blockNumber,
+          fee_sun: info.feeSun,
+          energy_used: info.energyUsage,
+          time: info.blockTimestamp,
+          fail_reason: info.failReason ?? null,
+        });
+        store.outboxAdd(text, tx.tx_hash, this.now());
+      });
     }
   }
 
@@ -164,12 +300,49 @@ export class Watcher {
     const warned = store.getSetting('trx_low_warned') === '1';
     const low = acc.trxSun < trxLowThresholdSun;
     if (low && !warned && acc.usdtRaw > 0n) {
-      store.setSetting('trx_low_warned', '1');
-      await this.d.notify(
-        `⛽ На комиссии осталось ${formatTrx(acc.trxSun)} TRX — меньше ${formatTrx(trxLowThresholdSun)}.\nПополните TRX на этот же адрес, иначе отправить USDT не получится.`,
-      );
+      store.transaction(() => {
+        store.setSetting('trx_low_warned', '1');
+        store.outboxAdd(
+          `⛽ На комиссии осталось ${formatTrx(acc.trxSun)} TRX — меньше ${formatTrx(trxLowThresholdSun)}.\nПополните TRX на этот же адрес, иначе отправить USDT не получится.`,
+          null,
+          this.now(),
+        );
+      });
     } else if (!low && warned) {
       store.setSetting('trx_low_warned', '0');
+    }
+  }
+
+  /**
+   * Отправляет всё, что накопилось в очереди. Сообщение удаляется только после успешной отправки,
+   * поэтому сбой Telegram или сети его не теряет: оно уйдёт на следующем проходе.
+   */
+  async flushOutbox(): Promise<void> {
+    const { store } = this.d;
+    for (const row of store.outboxPending()) {
+      const now = this.now();
+      const age = now - row.created_at;
+      if (age > OUTBOX_TTL_MS) {
+        store.outboxDelete(row.id);
+        this.retryAt.delete(row.id);
+        this.d.log?.(`watcher: уведомление №${row.id} не удалось доставить за двое суток, снято с очереди (${row.last_error ?? 'причина неизвестна'})`);
+        continue;
+      }
+      if ((this.retryAt.get(row.id) ?? 0) > now) continue;
+      const late = age > DELAY_NOTE_MS ? `\n\n⏱ Сообщение задержалось на ${delayText(age)}.` : '';
+      try {
+        await this.d.notify(row.text + late, row.tx_hash ? { txHash: row.tx_hash } : undefined);
+        store.outboxDelete(row.id);
+        this.retryAt.delete(row.id);
+      } catch (e) {
+        store.outboxFailed(row.id, redact(e instanceof Error ? e.message : String(e)));
+        if (row.attempts === 0) this.d.log?.(`watcher: уведомление №${row.id} не отправлено, повторю`, e);
+        const code = (e as { error_code?: unknown } | null)?.error_code;
+        // Нет связи, Telegram перегружен или просит подождать: остальные сейчас тоже не уйдут, повторим на следующем проходе.
+        if (typeof code !== 'number' || code === 429 || code >= 500) break;
+        // Telegram отказал именно этому сообщению: после трёх отказов подряд пробуем его раз в 10 минут и идём к следующим.
+        if (row.attempts >= 2) this.retryAt.set(row.id, now + 10 * 60_000);
+      }
     }
   }
 }

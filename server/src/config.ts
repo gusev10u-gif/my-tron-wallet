@@ -18,6 +18,8 @@ export type NetworkName = keyof typeof NETWORKS;
 const schema = z.object({
   BOT_TOKEN: z.string().min(20, 'BOT_TOKEN: токен бота из BotFather'),
   OWNER_TELEGRAM_ID: z.coerce.number().int().positive(),
+  // Другой адрес Bot API: свой сервер Bot API или стенд для проверки. Обычно не нужен.
+  TELEGRAM_API_URL: z.string().url().optional(),
   TRON_NETWORK: z.enum(['nile', 'mainnet']).default('nile'),
   TRONGRID_API_KEY: z.string().optional(),
   TRON_API_URL: z.string().url().optional(),

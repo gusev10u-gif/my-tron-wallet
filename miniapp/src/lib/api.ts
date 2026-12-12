@@ -15,6 +15,8 @@ export interface Balance {
   rentFeeSun: number | null; transfersLeftRent: number | null;
   /** Остаток предоплаченного баланса у сервиса аренды (sun), если известен */
   rentBalanceSun?: number | null;
+  /** Сколько сообщений бота не удаётся доставить в Telegram дольше двух минут */
+  undeliveredNotices?: number;
 }
 export interface Tx {
   hash: string; time: number; direction: 'in' | 'out'; counterparty: string; contactName: string | null;
