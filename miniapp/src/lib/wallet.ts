@@ -4,6 +4,15 @@ import { TronWeb } from 'tronweb';
 
 export const TRON_PATH = "m/44'/195'/0'/0/0"; // как в TronLink и Trust Wallet
 
+/**
+ * Путь адреса номер index из той же сид-фразы. Номер 0 — первый адрес (TRON_PATH).
+ * Плановая смена кошелька берёт следующий номер: резервная копия (сид-фраза) не меняется.
+ */
+export function tronPath(index: number): string {
+  if (!Number.isInteger(index) || index < 0 || index > 0x7fffffff) throw new Error('Неверный номер адреса');
+  return `m/44'/195'/0'/0/${index}`;
+}
+
 export function newMnemonic(words: 12 | 24 = 12): string {
   return generateMnemonic(wordlist, words === 12 ? 128 : 256);
 }
@@ -18,10 +27,10 @@ export function isValidMnemonic(m: string): boolean {
 
 export interface Account { address: string; privateKey: string }
 
-export function deriveAccount(mnemonic: string): Account {
+export function deriveAccount(mnemonic: string, index = 0): Account {
   const m = normalizeMnemonic(mnemonic);
   if (!isValidMnemonic(m)) throw new Error('Неверная сид-фраза');
-  const a = TronWeb.fromMnemonic(m, TRON_PATH) as { address: string; privateKey: string };
+  const a = TronWeb.fromMnemonic(m, tronPath(index)) as { address: string; privateKey: string };
   return { address: a.address, privateKey: a.privateKey.replace(/^0x/, '') };
 }
 

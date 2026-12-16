@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Contact } from '../lib/api';
 import { isTronAddress } from '../lib/wallet';
 import { findSimilar } from '../lib/poison';
-import { Addr, Banner, PinPad, Top, confirmMsg, hashQuery } from '../ui';
+import { Addr, Banner, PinPad, Top, confirmMsg, hashQuery, navigate } from '../ui';
 import { bioAvailable, bioEnabled, bioLabel, disableBio, enableBio } from '../lib/biometric';
 import { useWallet } from '../wallet-context';
 import { haptic } from '../lib/telegram';
@@ -55,6 +55,10 @@ export function Contacts() {
             }}>{bioOn ? 'Выключить' : 'Включить'}</button>
           </div>
         )}
+        <div className="between" style={{ marginBottom: 12 }}>
+          <span>Адреса кошелька<br /><span className="hint">Плановая смена адреса и прежние адреса</span></span>
+          <button className="secondary" style={{ width: 'auto', minHeight: 40, padding: '8px 14px' }} onClick={() => navigate('wallets')}>Открыть</button>
+        </div>
         <p className="hint">До 10 000 USDT переводы уходят без проверки адреса. Больше 10 000 — нужно отметить галочку «Адрес проверен», кроме контактов со ★.</p>
       </div>
 

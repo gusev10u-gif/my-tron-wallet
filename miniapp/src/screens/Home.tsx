@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, type Balance, type Peer, type Tx } from '../lib/api';
+import { api, type Balance, type Peer, type Tx, type WalletsView } from '../lib/api';
+import { days, daysWord, hasLeftover } from './Wallets';
 import { fmt } from '../lib/money';
 import { useWallet } from '../wallet-context';
 import { Banner, navigate, Addr, alertMsg, confirmMsg, copy } from '../ui';
@@ -26,6 +27,7 @@ export function Home() {
   const w = useWallet();
   const [bal, setBal] = useState<Balance | null>(null);
   const [txs, setTxs] = useState<Tx[]>([]);
+  const [wallets, setWallets] = useState<WalletsView | null>(null);
   const [err, setErr] = useState('');
   const [picked, setPicked] = useState<Peer | null>(null);
   const [sending, setSending] = useState(false);
@@ -40,6 +42,7 @@ export function Home() {
   const load = () => {
     api.balance().then(setBal).catch((e) => setErr(e.message));
     api.transactions({ limit: 5 }).then(setTxs).catch(() => undefined);
+    api.wallets().then(setWallets).catch(() => undefined);
   };
   // Новые платежи без комментария: сразу на экран комментариев.
   useEffect(() => {
@@ -59,6 +62,8 @@ export function Home() {
   const lowTrx = bal && Number(bal.trxSun) / 1e6 < w.state.trxLowThreshold;
   /** На балансе сервиса аренды осталось меньше чем на 3 перевода */
   const lowRent = !!bal && bal.rentBalanceSun != null && (bal.transfersLeftRent ?? 0) < 3;
+  const activeWallet = wallets?.wallets.find((x) => x.status === 'active');
+  const leftovers = wallets?.wallets.filter(hasLeftover) ?? [];
   const mismatch = w.localAddress && w.state.address && w.localAddress !== w.state.address;
 
   const sendMyAddress = async (p: Peer) => {
@@ -106,6 +111,18 @@ export function Home() {
         <Banner kind="warn">
           Тест ушёл, остаток ждёт вашего подтверждения.
           <button style={{ marginTop: 8 }} onClick={() => navigate('send?resume=1')}>Перейти к остатку</button>
+        </Banner>
+      )}
+      {leftovers.map((x) => (
+        <Banner key={x.address} kind="warn">
+          На прежнем адресе №{x.index + 1} ({x.address.slice(0, 4)}…{x.address.slice(-5)}) есть {BigInt(x.usdtRaw ?? '0') > 0n ? `${fmt(x.usdtRaw ?? '0')} USDT` : `${fmt(x.trxSun ?? '0')} TRX`}.
+          {w.canSign && <button style={{ marginTop: 8 }} onClick={() => navigate(`wallets?sweep=${x.address}`)}>Перенести на текущий адрес</button>}
+        </Banner>
+      ))}
+      {wallets?.rotateDue && activeWallet && leftovers.length === 0 && (
+        <Banner kind="info">
+          Адресу {days(Date.now() - activeWallet.createdAt)} {daysWord(days(Date.now() - activeWallet.createdAt))}: по вашему плану пора сменить его на новый.
+          <button style={{ marginTop: 8 }} onClick={() => navigate('wallets')}>Сменить адрес</button>
         </Banner>
       )}
       {!!bal?.undeliveredNotices && (

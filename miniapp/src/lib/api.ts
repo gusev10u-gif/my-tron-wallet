@@ -8,6 +8,38 @@ export interface State {
   address: string | null;
   trxLowThreshold: number;
   transferLimitUsdt: number;
+  /** Номер текущего адреса в сид-фразе: 0 — первый, после каждой плановой смены +1 */
+  walletIndex: number;
+}
+/** Адрес кошелька: текущий или один из прежних (после плановой смены). */
+export interface WalletInfo {
+  address: string;
+  index: number;
+  status: 'active' | 'receiving' | 'closed';
+  createdAt: number;
+  archivedAt: number | null;
+  /** До этого момента старый адрес «на приёме»: входящие на него бот сразу показывает и предлагает перенести */
+  receiveUntil: number | null;
+  usdtRaw: string | null;
+  trxSun: string | null;
+}
+export interface WalletsView {
+  wallets: WalletInfo[];
+  /** Напоминать о смене адреса через столько дней (0 — не напоминать) */
+  rotateEveryDays: number;
+  /** Адрес пора сменить по сроку */
+  rotateDue: boolean;
+}
+/** Что и как переносится со старого адреса на текущий. */
+export interface SweepPlan {
+  from: string; to: string;
+  usdtRaw: string; trxSun: string;
+  /** Энергия на перевод USDT и цена её аренды (null — аренда недоступна, комиссия сжиганием) */
+  energy: number; rentFeeSun: number | null; burnFeeSun: number; feeLimitSun: number;
+  /** Сколько TRX перевести сейчас; keepSun остаётся на старом адресе на комиссии за будущие переносы */
+  trxMoveSun: string; keepSun: string;
+  /** Текущий адрес ещё не активирован: первый перевод TRX его активирует (≈1,1 TRX) */
+  toActivated: boolean;
 }
 export interface Balance {
   usdtRaw: string; trxSun: string; activated: boolean; energyPriceSun: number; typicalFeeSun: number; transfersLeft: number;
@@ -24,6 +56,10 @@ export interface Tx {
   status: 'pending' | 'confirmed' | 'failed'; block: number | null;
   label: string | null; category: string | null; note: string | null; suspicious: boolean; failReason: string | null;
   tgSource: TgSource | null;
+  /** Перенос между своими адресами (плановая смена): не доход и не расход */
+  internal?: boolean;
+  /** Свой адрес, к которому относится операция */
+  wallet?: string | null;
 }
 export interface TgSource { peerId: string; peerName: string; username: string | null; messageId: number; date: number; fromMe: boolean; snippet: string; link: string }
 export interface Precheck {
@@ -65,7 +101,14 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   state: () => call<State>('GET', '/state'),
-  setWallet: (address: string, replace = false) => call<{ address: string }>('POST', '/wallet', { address, replace }),
+  setWallet: (address: string, replace = false, index = 0) => call<{ address: string }>('POST', '/wallet', { address, replace, index }),
+  wallets: () => call<WalletsView>('GET', '/wallets'),
+  /** Сделать новым текущим адрес следующего номера; старый уходит «на приём» на receiveDays дней. */
+  rotate: (address: string, index: number, receiveDays: number) => call<WalletsView>('POST', '/wallets/rotate', { address, index, receiveDays }),
+  rotateSettings: (rotateEveryDays: number) => call<WalletsView>('PATCH', '/wallets/settings', { rotateEveryDays }),
+  sweepPlan: (from: string) => call<SweepPlan>('GET', `/sweep/plan?from=${from}`),
+  /** Перевод со старого адреса на текущий: сервер принимает только перевод на текущий адрес. */
+  sweepBroadcast: (tx: SignedTx, kind: 'usdt' | 'trx') => call<{ txID: string }>('POST', '/sweep/broadcast', { tx, kind }),
   balance: () => call<Balance>('GET', '/balance'),
   transactions: (q: Record<string, string | number | undefined> = {}) => {
     const p = new URLSearchParams();
@@ -82,7 +125,7 @@ export const api = {
   rate: () => call<{ usdtRub: number; updatedAt: number }>('GET', '/rate'),
   saveSettings: (b: Partial<Settings>) => call<Settings>('PATCH', '/settings', b),
   /** Арендовать энергию на свой адрес перед переводом. Возвращает, когда энергия уже начислена. */
-  rentEnergy: (energy: number) => call<{ ok: true; priceSun: number }>('POST', '/energy/rent', { energy }),
+  rentEnergy: (energy: number, from?: string) => call<{ ok: true; priceSun: number }>('POST', '/energy/rent', { energy, from }),
   refBlock: () => call<RefBlock>('GET', '/ref-block'),
   trxPrecheck: (to: string, amountSun: bigint) => call<TrxPrecheck>('GET', `/trx/precheck?to=${to}&amount=${amountSun}`),
   trxBroadcast: (tx: SignedTx) => call<{ txID: string }>('POST', '/trx/broadcast', { tx }),

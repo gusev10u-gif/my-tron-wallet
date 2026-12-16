@@ -11,17 +11,17 @@ export function TxItem({ t, onOpen, hide }: { t: Tx; onOpen?: (t: Tx) => void; h
   const d = new Date(t.time);
   return (
     <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default', alignItems: 'center' }}>
-      <span className="txicon">{t.direction === 'in' ? '↓' : '↑'}</span>
+      <span className="txicon">{t.internal ? '⇄' : t.direction === 'in' ? '↓' : '↑'}</span>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div>{t.contactName ?? t.label ?? short(t.counterparty)}{t.status === 'pending' ? ' ⏳' : t.status === 'failed' ? ' ❌' : ''}</div>
+        <div>{t.internal ? 'Перенос на новый адрес' : t.contactName ?? t.label ?? short(t.counterparty)}{t.status === 'pending' ? ' ⏳' : t.status === 'failed' ? ' ❌' : ''}</div>
         <div className="hint">
           {d.toLocaleDateString('ru-RU')} {d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
           {t.category ? ` · ${t.category}` : ''}
           {t.suspicious ? ' · ⚠️ возможна подмена адреса' : ''}
         </div>
       </div>
-      <div className={`amt ${t.direction}`} style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
-        {t.direction === 'in' ? '+' : '−'}{hide ? '•••' : fmt(t.amountRaw)}
+      <div className={`amt ${t.internal ? '' : t.direction}`} style={{ whiteSpace: 'nowrap', fontWeight: 600, color: t.internal ? 'var(--hint)' : undefined }}>
+        {t.internal ? '' : t.direction === 'in' ? '+' : '−'}{hide ? '•••' : fmt(t.amountRaw)}
       </div>
     </div>
   );
@@ -39,12 +39,13 @@ function TxDetails({ t, onClose, onSaved }: { t: Tx; onClose: () => void; onSave
   };
   return (
     <div>
-      <Top title={t.direction === 'in' ? 'Получено' : 'Отправлено'} back={null} />
+      <Top title={t.internal ? 'Перенос между своими' : t.direction === 'in' ? 'Получено' : 'Отправлено'} back={null} />
       {t.suspicious && <Banner kind="danger">Перевод с адреса, похожего на ваш или знакомый: начало и конец совпадают, середина другая. Это частый приём подмены адреса: не копируйте этот адрес из истории.</Banner>}
       <div className="card">
-        <div className="big">{t.direction === 'in' ? '+' : '−'}{fmt(t.amountRaw)} USDT</div>
+        <div className="big">{t.internal ? '' : t.direction === 'in' ? '+' : '−'}{fmt(t.amountRaw)} USDT</div>
+        {t.internal && t.wallet && <p className="hint">Со старого адреса {short(t.wallet)} на новый. Это не доход и не расход: в итоги не входит.</p>}
         <p className="hint">{new Date(t.time).toLocaleString('ru-RU')}</p>
-        <div className="hint">{t.direction === 'in' ? 'Отправитель' : 'Получатель'}</div>
+        <div className="hint">{t.internal ? 'Новый адрес' : t.direction === 'in' ? 'Отправитель' : 'Получатель'}</div>
         <p><Addr a={t.counterparty} /></p>
         {t.feeSun != null && <div className="between"><span className="hint">Комиссия</span><span>{fmt(t.feeSun)} TRX</span></div>}
         {t.energyUsed != null && <div className="between"><span className="hint">Энергия</span><span>{t.energyUsed.toLocaleString('ru-RU')}</span></div>}
@@ -112,7 +113,7 @@ export function History() {
   if (open) return <TxDetails t={open} onClose={() => setOpen(null)} onSaved={(u) => { setTxs(txs.map((x) => (x.hash === u.hash ? u : x))); setOpen(null); }} />;
 
   let inSum = 0n, outSum = 0n;
-  for (const t of txs) if (t.status !== 'failed' && !t.suspicious) (t.direction === 'in' ? (inSum += BigInt(t.amountRaw)) : (outSum += BigInt(t.amountRaw)));
+  for (const t of txs) if (t.status !== 'failed' && !t.suspicious && !t.internal) (t.direction === 'in' ? (inSum += BigInt(t.amountRaw)) : (outSum += BigInt(t.amountRaw)));
 
   const exportToChat = async (format: 'csv' | 'xlsx') => {
     try {

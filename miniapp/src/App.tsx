@@ -4,7 +4,8 @@ import { getKeyStore, loadSeedBlob, type KeyStore } from './lib/storage';
 import type { EncryptedBlob } from './lib/crypto';
 import { insideTelegram, tg } from './lib/telegram';
 import { Ctx, type WalletCtx } from './wallet-context';
-import { unlockWithPin } from './pin';
+import { unlockSeed, unlockWithPin } from './pin';
+import { deriveAccount } from './lib/wallet';
 import { Banner, PinPad, confirmMsg, useRoute } from './ui';
 import { bioAsked, bioAvailable, bioEnabled, bioLabel, enableBio, pinByBio, setBioAsked } from './lib/biometric';
 import { Onboarding } from './screens/Onboarding';
@@ -15,6 +16,7 @@ import { SendTrx } from './screens/SendTrx';
 import { History } from './screens/History';
 import { Comments } from './screens/Comments';
 import { Contacts } from './screens/Contacts';
+import { Wallets } from './screens/Wallets';
 
 const AUTO_LOCK_MS = 5 * 60_000;
 
@@ -66,14 +68,21 @@ export function App() {
 
   // Нет ключа на этом устройстве, но есть защищённое хранилище — создаём кошелёк.
   if (store && !blob) {
-    return <Onboarding store={store} network={state.network} serverAddress={state.address} onDone={async () => { await reload(); setLocked(false); location.hash = '#/'; }} />;
+    return <Onboarding store={store} network={state.network} serverAddress={state.address} walletIndex={state.walletIndex ?? 0} onDone={async () => { await reload(); setLocked(false); location.hash = '#/'; }} />;
   }
 
   const unlock: WalletCtx['unlock'] = async (pin) => {
     if (!blob) throw new Error('Ключа на этом устройстве нет');
-    const acc = await unlockWithPin(blob, pin);
+    const acc = await unlockWithPin(blob, pin, state.walletIndex ?? 0);
     lastActivity.current = Date.now();
     return acc;
+  };
+  /** Ключи нескольких адресов из той же сид-фразы за один ввод PIN: для переноса со старого адреса на новый. */
+  const unlockAccounts: WalletCtx['unlockAccounts'] = async (pin, indexes) => {
+    if (!blob) throw new Error('Ключа на этом устройстве нет');
+    const seed = await unlockSeed(blob, pin);
+    lastActivity.current = Date.now();
+    return indexes.map((i) => deriveAccount(seed, i));
   };
 
   // Есть ключ — сначала PIN (или Face ID / отпечаток, если включены).
@@ -114,11 +123,12 @@ export function App() {
     localAddress: blob ? localStorage.getItem('address') : null,
     canSign: !!store && !!blob,
     unlock,
+    unlockAccounts,
     reload,
     lock: () => setLocked(true),
   };
 
-  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'send-trx' && ctx.canSign ? <SendTrx /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : <Home />;
+  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'send-trx' && ctx.canSign ? <SendTrx /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : route === 'wallets' ? <Wallets /> : <Home />;
   return <Ctx.Provider value={ctx}>{screen}</Ctx.Provider>;
 }
 

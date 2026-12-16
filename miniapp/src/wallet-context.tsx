@@ -12,6 +12,8 @@ export interface WalletCtx {
   canSign: boolean;
   /** Расшифровать сид PIN-ом и вернуть приватный ключ (с учётом задержек после неверных попыток) */
   unlock: (pin: string) => Promise<{ privateKey: string; address: string }>;
+  /** Расшифровать сид один раз и вывести ключи адресов с этими номерами */
+  unlockAccounts: (pin: string, indexes: number[]) => Promise<Array<{ privateKey: string; address: string }>>;
   reload: () => Promise<void>;
   lock: () => void;
 }

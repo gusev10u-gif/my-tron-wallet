@@ -8,7 +8,7 @@ import { haptic } from '../lib/telegram';
 
 type Step = 'restore' | 'intro' | 'show' | 'check' | 'pin1' | 'pin2' | 'saving' | 'done';
 
-export function Onboarding({ store, network, serverAddress, onDone }: { store: KeyStore; network: string; serverAddress: string | null; onDone: () => void }) {
+export function Onboarding({ store, network, serverAddress, walletIndex = 0, onDone }: { store: KeyStore; network: string; serverAddress: string | null; /** номер текущего адреса в сид-фразе (после плановой смены больше 0) */ walletIndex?: number; onDone: () => void }) {
   // Кошелёк уже есть (создан на другом устройстве): по умолчанию — восстановление по сид-фразе.
   const [step, setStep] = useState<Step>(serverAddress ? 'restore' : 'intro');
   const [restored, setRestored] = useState(false);
@@ -20,14 +20,15 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const list = mnemonic.split(' ');
   const positions = useMemo(() => (mnemonic ? pickCheckPositions(list.length) : []), [mnemonic]);
-  const address = useMemo(() => (mnemonic ? deriveAccount(mnemonic).address : ''), [mnemonic]);
+  const index = restored ? walletIndex : 0;
+  const address = useMemo(() => (mnemonic ? deriveAccount(mnemonic, index).address : ''), [mnemonic, index]);
 
   if (step === 'restore') {
     const restore = () => {
       setErr('');
       const m = normalizeMnemonic(phrase);
       if (!isValidMnemonic(m)) { setErr('Фраза не подходит: проверьте слова и их порядок (12 или 24 слова через пробел).'); return; }
-      const a = deriveAccount(m).address;
+      const a = deriveAccount(m, walletIndex).address;
       if (serverAddress && a !== serverAddress) {
         setErr(`Эта фраза от другого адреса (${a.slice(0, 6)}…${a.slice(-6)}), а ваш кошелёк — ${serverAddress.slice(0, 6)}…${serverAddress.slice(-6)}.`);
         return;
@@ -124,12 +125,13 @@ export function Onboarding({ store, network, serverAddress, onDone }: { store: K
             const blob = await encryptSecret(mnemonic, p);
             await saveSeedBlob(store, blob, network === 'mainnet' ? 'mainnet' : 'nile');
             localStorage.setItem('address', address);
+            localStorage.setItem('wallet_index', String(index));
             try {
-              await api.setWallet(address);
+              await api.setWallet(address, false, index);
             } catch (e) {
               if (e instanceof ApiError && e.status === 409) {
                 const yes = await confirmMsg('На сервере сохранён другой адрес. Заменить его новым? История старого останется.');
-                if (yes) await api.setWallet(address, true);
+                if (yes) await api.setWallet(address, true, index);
               } else throw e;
             }
             setMnemonic('');
