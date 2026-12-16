@@ -38,6 +38,8 @@ export function totals(txs: TxRow[]) {
   for (const t of txs) {
     if (t.status === 'failed') { feeSun += BigInt(t.fee_sun ?? 0); continue; }
     if (t.suspicious) continue;
+    // Перенос между своими адресами: не доход и не расход, но комиссия за него настоящая.
+    if (t.internal) { feeSun += BigInt(t.fee_sun ?? 0); continue; }
     if (t.direction === 'in') inRaw += BigInt(t.amount_raw);
     else outRaw += BigInt(t.amount_raw);
     if (t.direction === 'out') feeSun += BigInt(t.fee_sun ?? 0);

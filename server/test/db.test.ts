@@ -61,9 +61,37 @@ describe('Store', () => {
     const store = new Store(':memory:');
     store.insertTx(tx(1, 1000, 'in', A));
     // база со схемой предыдущей версии: без таблицы очереди
-    store.db.exec('DROP TABLE outbox; UPDATE schema_version SET v = 3;');
+    store.db.exec('DROP TABLE outbox; DROP TABLE wallets; ALTER TABLE transactions DROP COLUMN wallet; ALTER TABLE transactions DROP COLUMN internal; UPDATE schema_version SET v = 3;');
     (store as unknown as { migrate: () => void }).migrate();
     expect(store.outboxPending()).toEqual([]);
     expect(store.getTx(h(1))).not.toBeNull();
+  });
+
+  it('обновление до v5: прежние операции привязываются к текущему адресу, он становится адресом №1', () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', A);
+    store.insertTx(tx(1, 1000, 'in', B));
+    store.db.exec('DROP TABLE wallets; ALTER TABLE transactions DROP COLUMN wallet; ALTER TABLE transactions DROP COLUMN internal; UPDATE schema_version SET v = 4;');
+    (store as unknown as { migrate: () => void }).migrate();
+    expect(store.getTx(h(1))!.wallet).toBe(A);
+    expect(store.getTx(h(1))!.internal).toBe(0);
+    expect(store.listWallets()).toEqual([{ address: A, idx: 0, created_at: 1000, archived_at: null, receive_until: null }]);
+    expect(store.walletIndex).toBe(0);
+  });
+
+  it('плановая смена: новый адрес текущий, прежний на приёме, затем закрыт', () => {
+    const store = new Store(':memory:');
+    store.setSetting('wallet_address', A);
+    store.setActiveWallet(B, 1, 5000, 1000);
+    expect(store.walletAddress).toBe(B);
+    expect(store.walletIndex).toBe(1);
+    expect(store.ownAddresses().sort()).toEqual([A, B].sort());
+    // курсор нового адреса с момента смены: о первом же платеже бот сообщит
+    expect(store.getSetting(`cursor:${B}`)).toBe('1000');
+    const old = store.getWallet(A)!;
+    expect(old.archived_at).toBe(1000);
+    expect(store.walletStatus(old, 2000)).toBe('receiving');
+    expect(store.walletStatus(old, 6000)).toBe('closed');
+    expect(store.walletStatus(store.getWallet(B)!)).toBe('active');
   });
 });

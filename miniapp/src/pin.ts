@@ -8,14 +8,20 @@ export class LockedOutError extends Error {
   }
 }
 
-export async function unlockWithPin(blob: EncryptedBlob, pin: string) {
+/** Расшифровать сид PIN-ом и вывести ключ адреса номер index (0 — первый адрес). */
+export async function unlockWithPin(blob: EncryptedBlob, pin: string, index = 0) {
+  return deriveAccount(await unlockSeed(blob, pin), index);
+}
+
+/** Расшифровать сид PIN-ом (с задержками после неверных попыток). Сид живёт только в памяти вызывающего. */
+export async function unlockSeed(blob: EncryptedBlob, pin: string): Promise<string> {
   const f = getPinFailures();
   const wait = f.last + lockoutMs(f.count) - Date.now();
   if (wait > 0) throw new LockedOutError(wait);
   try {
     const seed = await decryptSecret(blob, pin);
     setPinFailures({ count: 0, last: 0 });
-    return deriveAccount(seed);
+    return seed;
   } catch (e) {
     if (e instanceof WrongPinError) {
       const count = f.count + 1;

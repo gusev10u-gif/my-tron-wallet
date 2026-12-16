@@ -4,7 +4,7 @@ import { useWallet } from '../wallet-context';
 import { Addr, Banner, Top, copy } from '../ui';
 import { haptic, tg } from '../lib/telegram';
 import { api } from '../lib/api';
-import { alertMsg, confirmMsg } from '../ui';
+import { alertMsg, confirmMsg, navigate } from '../ui';
 import { PeerRow, useRecentPeers } from './People';
 
 export function Receive() {
@@ -22,7 +22,9 @@ export function Receive() {
       <Top title="Получить USDT" />
       <Banner kind="info">Принимайте только <b>USDT в сети TRON (TRC20)</b>. Другие сети и токены могут потеряться.{w.state.network === 'nile' ? ' 🧪 Сейчас тестовая сеть Nile.' : ''}</Banner>
       {qr && <img className="qr" src={qr} alt="QR" />}
-      <div className="card" style={{ textAlign: 'center' }}><Addr a={address} /></div>
+      <div className="card" style={{ textAlign: 'center' }}><Addr a={address} />
+        <div className="hint" style={{ marginTop: 6 }}>Адрес №{(w.state.walletIndex ?? 0) + 1} · <button className="link" style={{ minHeight: 0, padding: 0 }} onClick={() => navigate('wallets')}>сменить адрес</button></div>
+      </div>
       <div className="row">
         <button onClick={async () => { if (await copy(address)) { setCopied(true); haptic('success'); setTimeout(() => setCopied(false), 1500); } }}>
           {copied ? 'Скопировано ✓' : 'Копировать'}
