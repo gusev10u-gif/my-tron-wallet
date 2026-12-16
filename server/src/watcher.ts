@@ -22,6 +22,12 @@ export const OUTBOX_TTL_MS = 48 * 3600_000;
 export const DELAY_NOTE_MS = 2 * 60_000;
 /** Каждый опрос заново смотрит последние минуты: индексатор TronGrid иногда отдаёт перевод с опозданием. */
 export const SYNC_OVERLAP_MS = 5 * 60_000;
+/** Закрытый прежний адрес (приём окончен) проверяем не чаще раза в час: деньги на него приходят редко. */
+export const CLOSED_SYNC_MS = 3600_000;
+/** Напоминание о плановой смене адреса повторяем раз в неделю, пока адрес не сменят. */
+export const ROTATE_REMIND_EVERY_MS = 7 * 86_400_000;
+const DAY_MS = 86_400_000;
+export const INTERNAL_NOTE = 'Перенос на новый адрес';
 /** Исходящий, который подтвердился в сети, но детали по нему не удаётся получить дольше этого срока. */
 const PENDING_FALLBACK_MS = 10 * 60_000;
 
@@ -97,6 +103,8 @@ export class Watcher {
   private readonly retryAt = new Map<number, number>();
   /** Когда в последний раз удалось получить переводы из сети (unix мс) */
   lastSyncAt: number | null = null;
+  /** Когда последний раз проверяли каждый закрытый прежний адрес */
+  private readonly closedSyncAt = new Map<string, number>();
 
   constructor(private readonly d: WatcherDeps) {}
 
@@ -130,11 +138,23 @@ export class Watcher {
     if (this.running) return;
     this.running = true;
     try {
-      const address = this.d.store.walletAddress;
+      const { store } = this.d;
+      const address = store.walletAddress;
       if (address) {
         if (await this.step('новые переводы', () => this.syncTransfers(address))) this.lastSyncAt = this.now();
+        // Прежние адреса: на приёме — каждый проход, закрытые — раз в час.
+        for (const w of store.listWallets()) {
+          const status = store.walletStatus(w, this.now());
+          if (status === 'active') continue;
+          if (status === 'closed') {
+            if (this.now() - (this.closedSyncAt.get(w.address) ?? 0) < CLOSED_SYNC_MS) continue;
+            this.closedSyncAt.set(w.address, this.now());
+          }
+          await this.step(`переводы прежнего адреса ${shortAddr(w.address)}`, () => this.syncTransfers(w.address));
+        }
         await this.step('статусы исходящих', () => this.checkPending());
         await this.step('остаток TRX', () => this.checkTrx(address));
+        await this.step('смена адреса', () => this.checkRotation());
       }
       await this.step('отправка уведомлений', () => this.flushOutbox());
     } catch (e) {
@@ -174,6 +194,9 @@ export class Watcher {
     const transfers = await tron.getTrc20Transfers(address, usdtContract, since);
     let maxTs = initial ? 0 : Number(cursor) - 1;
     let added = 0;
+    const own = new Set(store.ownAddresses());
+    const wallet = store.getWallet(address);
+    const status = wallet ? store.walletStatus(wallet, this.now()) : 'active';
     for (const t of transfers) {
       maxTs = Math.max(maxTs, t.block_timestamp);
       if (t.token_info?.address && t.token_info.address !== usdtContract) continue; // поддельные «USDT» игнорируем
@@ -194,20 +217,28 @@ export class Watcher {
         }
         continue;
       }
-      const direction = isOut ? 'out' : 'in';
-      const counterparty = isOut ? t.to : t.from;
-      const lookalike = direction === 'in' ? lookalikeOf(counterparty, amount, [...store.trustedAddresses(), address]) : null;
+      // Перенос между своими адресами: одна запись «со старого на новый», не доход и не расход.
+      const internal = own.has(t.from) && own.has(t.to);
+      const direction = isOut || internal ? 'out' : 'in';
+      const counterparty = internal ? t.to : isOut ? t.to : t.from;
+      const lookalike = direction === 'in' ? lookalikeOf(counterparty, amount, [...store.trustedAddresses(), ...own]) : null;
       const suspicious = direction === 'in' && (amount === 0n || lookalike !== null);
       // Текст готовим до записи операции: запись и постановка сообщения в очередь идут одним действием,
       // без ожидания сети между ними, иначе сбой оставил бы операцию без уведомления.
       let text: string | null = null;
-      if (!initial && direction === 'in') {
+      if (!initial && internal) {
+        text = `🔁 Перенесено ${formatUsdt(amount)} USDT со старого адреса ${shortAddr(t.from)} на ${t.to === store.walletAddress ? 'текущий ' : ''}${shortAddr(t.to)}`;
+      } else if (!initial && direction === 'in') {
         if (suspicious) {
           text = poisonText(store, counterparty, amount, lookalike, address);
         } else {
           const name = store.contactName(counterparty);
           const from = name ? `${name} (${shortAddr(counterparty)})` : shortAddr(counterparty);
-          text = `⬇️ Получено ${formatUsdt(amount)} USDT\nОт: ${from}${await this.balanceLine(address)}`;
+          text = status === 'active'
+            ? `⬇️ Получено ${formatUsdt(amount)} USDT\nОт: ${from}${await this.balanceLine(address)}`
+            : `${status === 'closed' ? '⚠️' : '⬇️'} Получено ${formatUsdt(amount)} USDT на прежний адрес №${(wallet?.idx ?? 0) + 1} (${shortAddr(address)})` +
+              (status === 'closed' ? ', приём на нём уже закрыт' : '') +
+              `\nОт: ${from}\n\nОткройте кошелёк и нажмите «Перенести на текущий адрес». Отправителю стоит сообщить новый адрес.`;
         }
       }
       const fresh = store.transaction(() => {
@@ -222,6 +253,9 @@ export class Watcher {
           status: 'confirmed',
           block: null,
           suspicious: suspicious ? 1 : 0,
+          wallet: internal ? t.from : address,
+          internal: internal ? 1 : 0,
+          note: internal ? INTERNAL_NOTE : null,
         });
         if (inserted && text) store.outboxAdd(text, t.transaction_id, this.now());
         return inserted;
@@ -276,7 +310,11 @@ export class Watcher {
         continue;
       }
       const to = store.contactName(tx.counterparty) ?? shortAddr(tx.counterparty);
-      const text = info.success
+      const text = tx.internal
+        ? info.success
+          ? `🔁 Перенесено ${formatUsdt(tx.amount_raw)} USDT со старого адреса ${shortAddr(tx.wallet ?? '')} на текущий ${shortAddr(tx.counterparty)}\nКомиссия: ${formatTrx(info.feeSun ?? 0)} TRX`
+          : `❌ Перенос ${formatUsdt(tx.amount_raw)} USDT со старого адреса не прошёл: ${info.failReason}. Деньги остались на старом адресе, повторите перенос в кошельке.`
+        : info.success
         ? `✅ Отправлено ${formatUsdt(tx.amount_raw)} USDT → ${to}\nКомиссия: ${formatTrx(info.feeSun ?? 0)} TRX`
         : `❌ Перевод ${formatUsdt(tx.amount_raw)} USDT → ${to} не прошёл: ${info.failReason}\nСписано комиссии: ${formatTrx(info.feeSun ?? 0)} TRX`;
       store.transaction(() => {
@@ -310,6 +348,49 @@ export class Watcher {
       });
     } else if (!low && warned) {
       store.setSetting('trx_low_warned', '0');
+    }
+  }
+
+  /**
+   * Плановая смена: напоминание, когда текущему адресу исполнился выбранный срок (раз в неделю, пока не сменят),
+   * и одно сообщение, когда у прежнего адреса закончился приём.
+   */
+  async checkRotation() {
+    const { store } = this.d;
+    const now = this.now();
+    const wallets = store.listWallets();
+    const every = Number(store.getSetting('rotate_every_days') ?? '0');
+    const active = wallets.find((w) => store.walletStatus(w, now) === 'active');
+    if (active && every > 0 && now - active.created_at >= every * DAY_MS) {
+      const last = Number(store.getSetting(`rotate_reminded:${active.address}`) ?? '0');
+      if (now - last >= ROTATE_REMIND_EVERY_MS) {
+        const age = Math.floor((now - active.created_at) / DAY_MS);
+        store.transaction(() => {
+          store.setSetting(`rotate_reminded:${active.address}`, String(now));
+          store.outboxAdd(
+            `🔄 Текущему адресу ${shortAddr(active.address)} уже ${age} дн. По вашему плану (раз в ${every} дн.) его пора сменить.\n` +
+              'Откройте кошелёк: «Контакты» → «Адреса кошелька» → «Сменить на новый адрес». Сид-фраза и резервная копия не меняются.',
+            null,
+            now,
+          );
+        });
+      }
+    }
+    for (const w of wallets) {
+      if (w.receive_until == null || w.receive_until > now || store.getSetting(`receive_closed:${w.address}`)) continue;
+      if (w.address === store.walletAddress) continue;
+      const acc = await this.d.tron.getAccount(w.address, this.d.usdtContract);
+      const left = acc.usdtRaw > 0n || acc.trxSun >= 2_000_000n
+        ? `\nНа нём осталось ${formatUsdt(acc.usdtRaw)} USDT и ${formatTrx(acc.trxSun)} TRX: перенесите их в кошельке («Адреса кошелька»).`
+        : '';
+      store.transaction(() => {
+        store.setSetting(`receive_closed:${w.address}`, String(now));
+        store.outboxAdd(
+          `📪 Приём на прежнем адресе №${w.idx + 1} (${shortAddr(w.address)}) закончился. Если на него всё же придут деньги, бот сообщит (проверка раз в час).${left}`,
+          null,
+          now,
+        );
+      });
     }
   }
 

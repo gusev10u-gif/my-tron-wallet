@@ -21,7 +21,23 @@ export interface TxRow {
   suspicious: number; // 0 | 1
   fail_reason: string | null;
   tg_source?: string | null;
+  /** Свой адрес, к которому относится операция (после плановой смены их несколько) */
+  wallet?: string | null;
+  /** 1 — перенос между своими адресами: не доход и не расход */
+  internal?: number;
 }
+
+/** Адрес кошелька: текущий или прежний после плановой смены. */
+export interface WalletRow {
+  address: string;
+  /** Номер адреса в сид-фразе: m/44'/195'/0'/0/idx */
+  idx: number;
+  created_at: number;
+  archived_at: number | null;
+  /** До этого момента прежний адрес «на приёме» */
+  receive_until: number | null;
+}
+export type WalletStatus = 'active' | 'receiving' | 'closed';
 
 export interface Contact {
   address: string;
@@ -75,6 +91,17 @@ const MIGRATIONS: string[] = [
      attempts   INTEGER NOT NULL DEFAULT 0,
      last_error TEXT
    );`,
+  // v5: несколько своих адресов (плановая смена), к какому адресу относится операция, переносы между своими
+  `CREATE TABLE IF NOT EXISTS wallets (
+     address       TEXT PRIMARY KEY,
+     idx           INTEGER NOT NULL,
+     created_at    INTEGER NOT NULL,
+     archived_at   INTEGER,
+     receive_until INTEGER
+   );
+   ALTER TABLE transactions ADD COLUMN wallet TEXT;
+   ALTER TABLE transactions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0;
+   UPDATE transactions SET wallet = (SELECT value FROM settings WHERE key = 'wallet_address');`,
 ];
 
 /** Уведомление, которое ещё не доставлено в Telegram. */
@@ -139,6 +166,55 @@ export class Store {
     return this.getSetting('wallet_address');
   }
 
+  // ---- свои адреса ----
+  /** Все свои адреса, новые первыми. Адрес, заданный до появления смены, записывается как №0. */
+  listWallets(): WalletRow[] {
+    const cur = this.walletAddress;
+    if (cur && !this.db.prepare('SELECT 1 FROM wallets WHERE address = ?').get(cur)) {
+      const first = this.db.prepare('SELECT MIN(time) AS t FROM transactions').get() as { t: number | null };
+      // Адрес задан в обход смены (например, новая сид-фраза): прежние закрываем.
+      this.db.prepare('UPDATE wallets SET archived_at = COALESCE(archived_at, ?), receive_until = NULL WHERE archived_at IS NULL').run(Date.now());
+      this.db.prepare('INSERT INTO wallets (address, idx, created_at) VALUES (?, ?, ?)').run(cur, 0, Number(first.t ?? Date.now()));
+    }
+    return this.db.prepare('SELECT * FROM wallets ORDER BY created_at DESC, idx DESC').all() as unknown as WalletRow[];
+  }
+  getWallet(address: string): WalletRow | null {
+    this.listWallets();
+    return (this.db.prepare('SELECT * FROM wallets WHERE address = ?').get(address) as unknown as WalletRow) ?? null;
+  }
+  walletStatus(w: WalletRow, now = Date.now()): WalletStatus {
+    if (w.address === this.walletAddress) return 'active';
+    return w.receive_until != null && w.receive_until > now ? 'receiving' : 'closed';
+  }
+  /** Номер текущего адреса в сид-фразе. */
+  get walletIndex(): number {
+    const a = this.walletAddress;
+    return a ? (this.getWallet(a)?.idx ?? 0) : 0;
+  }
+  /** Все свои адреса: текущий и прежние. */
+  ownAddresses(): string[] {
+    return this.listWallets().map((w) => w.address);
+  }
+  /**
+   * Сделать адрес текущим. Прежний текущий остаётся «на приёме» до receiveUntil (null — сразу закрыт).
+   * Курсор нового адреса ставится на «сейчас»: о платеже, пришедшем сразу после смены, бот сообщит.
+   */
+  setActiveWallet(address: string, idx: number, receiveUntil: number | null, now = Date.now()) {
+    this.transaction(() => {
+      this.listWallets();
+      const cur = this.walletAddress;
+      if (cur && cur !== address) {
+        this.db.prepare('UPDATE wallets SET archived_at = ?, receive_until = ? WHERE address = ?').run(now, receiveUntil, cur);
+      }
+      this.db
+        .prepare(`INSERT INTO wallets (address, idx, created_at) VALUES (?, ?, ?)
+                  ON CONFLICT(address) DO UPDATE SET idx = excluded.idx, archived_at = NULL, receive_until = NULL`)
+        .run(address, idx, now);
+      if (this.getSetting(`cursor:${address}`) === null && cur) this.setSetting(`cursor:${address}`, String(now));
+      this.setSetting('wallet_address', address);
+    });
+  }
+
   // ---- transactions ----
   getTx(hash: string): TxRow | null {
     return (this.db.prepare('SELECT * FROM transactions WHERE tx_hash = ?').get(hash) as unknown as TxRow) ?? null;
@@ -149,8 +225,8 @@ export class Store {
     const res = this.db
       .prepare(
         `INSERT OR IGNORE INTO transactions
-         (tx_hash, time, direction, counterparty, amount_raw, fee_sun, energy_used, status, block, label, category, note, suspicious, fail_reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (tx_hash, time, direction, counterparty, amount_raw, fee_sun, energy_used, status, block, label, category, note, suspicious, fail_reason, wallet, internal)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         tx.tx_hash,
@@ -167,6 +243,8 @@ export class Store {
         tx.note ?? null,
         tx.suspicious ?? 0,
         tx.fail_reason ?? null,
+        tx.wallet ?? this.walletAddress,
+        tx.internal ?? 0,
       );
     return Number(res.changes) > 0;
   }

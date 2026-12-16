@@ -16,6 +16,7 @@ import { RateService } from './rate.js';
 import { looksLikeAddress } from './poisoning.js';
 import { TYPICAL_TRANSFER_ENERGY } from './balance.js';
 import { errSerializer } from './safe-log.js';
+import { INTERNAL_NOTE } from './watcher.js';
 
 export interface ApiDeps {
   config: Config;
@@ -65,8 +66,17 @@ function txView(t: TxRow, contactName: string | null) {
     suspicious: !!t.suspicious,
     failReason: t.fail_reason,
     tgSource: parseTgSource(t.tg_source),
+    internal: !!t.internal,
+    wallet: t.wallet ?? null,
   };
 }
+
+/** Сколько TRX оставить на прежнем адресе «на приёме»: на комиссию, если придут новые платежи. */
+export const RECEIVE_RESERVE_SUN = 5_000_000;
+/** Пропускная способность на перевод USDT (≈345 байт), если бесплатной не хватит */
+const USDT_BANDWIDTH_SUN = 500_000;
+/** Создание аккаунта получателя первым переводом TRX */
+const ACTIVATION_SUN = 1_100_000;
 
 export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
   const { config, store, tron } = d;
@@ -135,7 +145,127 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       address: store.walletAddress,
       trxLowThreshold: config.TRX_LOW_THRESHOLD,
       transferLimitUsdt: settings().transferLimitUsdt,
+      walletIndex: store.walletIndex,
     }));
+
+    // ---- свои адреса и плановая смена ----
+    const walletsView = async () => {
+      const now = Date.now();
+      const rows = store.listWallets();
+      const wallets = [];
+      // По очереди: без ключа TronGrid пачка одновременных запросов упирается в лимит.
+      for (const w of rows) {
+        const acc = await tron.getAccount(w.address, config.usdtContract).catch(() => null);
+        wallets.push({
+          address: w.address, index: w.idx, status: store.walletStatus(w, now), createdAt: w.created_at,
+          archivedAt: w.archived_at, receiveUntil: w.receive_until,
+          usdtRaw: acc ? acc.usdtRaw.toString() : null, trxSun: acc ? acc.trxSun.toString() : null,
+        });
+      }
+      const every = Number(store.getSetting('rotate_every_days') ?? '0');
+      const active = rows.find((w) => w.address === store.walletAddress);
+      return { wallets, rotateEveryDays: every, rotateDue: !!active && every > 0 && now - active.created_at >= every * 86_400_000 };
+    };
+    api.get('/wallets', async () => walletsView());
+    api.patch('/wallets/settings', async (req) => {
+      const b = z.object({ rotateEveryDays: z.number().int().min(0).max(3650) }).parse(req.body);
+      store.setSetting('rotate_every_days', String(b.rotateEveryDays));
+      return walletsView();
+    });
+    /**
+     * Плановая смена: адрес следующего номера из той же сид-фразы становится текущим, прежний остаётся
+     * «на приёме» receiveDays дней. Перенос средств Mini App делает следом через /sweep (подпись на телефоне).
+     */
+    api.post('/wallets/rotate', async (req, reply) => {
+      const b = z.object({ address: z.string(), index: z.number().int().min(1).max(0x7fffffff), receiveDays: z.number().int().min(0).max(365) }).parse(req.body);
+      const cur = store.walletAddress;
+      if (!cur) return reply.code(409).send({ error: 'Адрес не задан' });
+      if (!isTronAddress(b.address)) return reply.code(400).send({ error: 'Неверный адрес' });
+      const rows = store.listWallets();
+      if (rows.some((w) => w.address === b.address)) return reply.code(409).send({ error: 'Этот адрес уже был у кошелька' });
+      const next = Math.max(...rows.map((w) => w.idx)) + 1;
+      if (b.index !== next) return reply.code(409).send({ error: `Ожидался адрес №${next + 1}. Обновите кошелёк и повторите.` });
+      store.setActiveWallet(b.address, b.index, b.receiveDays > 0 ? Date.now() + b.receiveDays * 86_400_000 : null);
+      req.log.info(`wallet rotated: ${cur} -> ${b.address} (#${b.index}), receive ${b.receiveDays} d`);
+      d.onAddressChanged?.(b.address).catch((e) => req.log.error(e));
+      return walletsView();
+    });
+
+    /** План переноса всего со своего прежнего адреса на текущий (или с текущего перед сменой: to = null). */
+    api.get('/sweep/plan', async (req, reply) => {
+      const { from } = z.object({ from: z.string() }).parse(req.query);
+      const w = store.getWallet(from);
+      if (!w) return reply.code(404).send({ error: 'Это не адрес кошелька' });
+      const active = store.walletAddress;
+      const rotating = from === active;
+      const to = rotating ? null : active;
+      const status = rotating ? 'receiving' : store.walletStatus(w);
+      const acc = await tron.getAccount(from, config.usdtContract);
+      const res = await tron.getResources(from);
+      const recipient = to ? await tron.getAccount(to, config.usdtContract).catch(() => null) : null;
+      const toActivated = recipient ? recipient.activated : false;
+      const usdt = acc.usdtRaw;
+      const energy = usdt > 0n && to && toActivated
+        ? await tron.estimateTransferEnergy(from, to, usdt, config.usdtContract)
+        : TYPICAL_TRANSFER_ENERGY;
+      const price = await tron.getEnergyPriceSun();
+      const energyToBurn = Math.max(0, energy - res.energy);
+      const burnFeeSun = energyToBurn * price + (res.bandwidth >= 345 ? 0 : 345 * 1000);
+      const rentFeeSun = usdt > 0n && energyToBurn > 0 ? await affordableRentQuote(energyToBurn) : null;
+      let keep = BigInt(status === 'receiving' ? RECEIVE_RESERVE_SUN : 0);
+      if (usdt > 0n) keep += BigInt(rentFeeSun == null ? burnFeeSun : USDT_BANDWIDTH_SUN);
+      const trxFee = BigInt(!toActivated ? ACTIVATION_SUN : res.bandwidth >= 270 ? 0 : 270_000);
+      let move = acc.trxSun - keep - trxFee;
+      if (move < 100_000n) move = 0n;
+      return {
+        from, to: to ?? '', usdtRaw: usdt.toString(), trxSun: acc.trxSun.toString(),
+        energy, rentFeeSun, burnFeeSun, feeLimitSun: Math.max(burnFeeSun * 2, 30_000_000),
+        trxMoveSun: move.toString(), keepSun: (acc.trxSun < keep ? acc.trxSun : keep).toString(), toActivated: rotating ? true : toActivated,
+      };
+    });
+
+    /** Перевод с прежнего своего адреса: сервер пропускает его только на текущий адрес. */
+    api.post('/sweep/broadcast', async (req, reply) => {
+      const active = needAddr(reply);
+      if (!active) return;
+      const b = req.body as { tx?: SignedTx; kind?: unknown };
+      const kind = z.enum(['usdt', 'trx']).parse(b.kind);
+      const tx = b.tx as SignedTx;
+      let from: string | null = null;
+      let to = '';
+      let amount = 0n;
+      let txID = '';
+      let lastErr = 'Отправитель не прежний адрес кошелька';
+      for (const a of store.ownAddresses().filter((x) => x !== active)) {
+        try {
+          if (kind === 'usdt') {
+            const v = verifySignedTransfer(tx, a, config.usdtContract);
+            to = v.to; amount = v.amount; txID = v.txID;
+          } else {
+            const v = verifySignedTrxTransfer(tx, a);
+            to = v.to; amount = v.amountSun; txID = v.txID;
+          }
+          from = a;
+          break;
+        } catch (e) {
+          const m = (e as Error).message;
+          if (m !== 'Отправитель не наш адрес') { lastErr = m; break; }
+        }
+      }
+      if (!from) return reply.code(400).send({ error: lastErr });
+      if (to !== active) return reply.code(400).send({ error: 'Перенос со старого адреса возможен только на текущий адрес кошелька' });
+      const r = await tron.broadcast(tx);
+      if (!r.ok) return reply.code(502).send({ error: r.message ?? 'broadcast failed' });
+      if (kind === 'usdt') {
+        store.insertTx({
+          tx_hash: txID, time: Date.now(), direction: 'out', counterparty: to, amount_raw: amount.toString(),
+          fee_sun: null, energy_used: null, status: 'pending', block: null, suspicious: 0,
+          wallet: from, internal: 1, note: INTERNAL_NOTE,
+        });
+      }
+      req.log.info(`sweep ${kind} ${txID}: ${amount} from ${from} -> ${to}`);
+      return { txID };
+    });
 
     /** Курс USDT → RUB для подписей «≈ … ₽». */
     api.get('/rate', async (req, reply) => {
@@ -164,23 +294,28 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
     api.post('/energy/rent', async (req, reply) => {
       const a = needAddr(reply);
       if (!a) return;
-      const { energy } = z.object({ energy: z.number().int().positive().max(1_000_000) }).parse(req.body);
+      const { energy, from } = z.object({ energy: z.number().int().positive().max(1_000_000), from: z.string().optional() }).parse(req.body);
+      // Перенос со старого адреса: энергия нужна ему, а не текущему.
+      const target = from ?? a;
+      if (from && !store.ownAddresses().includes(from)) return reply.code(400).send({ error: 'Это не адрес кошелька' });
       if (!d.energy) return reply.code(501).send({ error: 'Аренда энергии не подключена. Выберите «Сжечь TRX».' });
       // Энергия уже есть (например, повтор после сбоя): второй раз не арендуем и не платим.
-      const have = (await tron.getResources(a)).energy;
+      const have = (await tron.getResources(target)).energy;
       if (have >= energy) return { ok: true, priceSun: 0 };
-      const r = await d.energy.rent(a, energy - have);
+      const r = await d.energy.rent(target, energy - have);
       return { ok: true, priceSun: r.priceSun };
     });
 
     api.post('/wallet', async (req, reply) => {
-      const body = z.object({ address: z.string(), replace: z.boolean().optional() }).parse(req.body);
+      const body = z.object({ address: z.string(), replace: z.boolean().optional(), index: z.number().int().min(0).max(0x7fffffff).optional() }).parse(req.body);
       if (!isTronAddress(body.address)) return reply.code(400).send({ error: 'Неверный адрес' });
       const cur = store.walletAddress;
       if (cur && cur !== body.address && !body.replace) {
         return reply.code(409).send({ error: 'Уже задан другой адрес', current: cur });
       }
-      store.setSetting('wallet_address', body.address);
+      if (cur === body.address) return { address: body.address };
+      // Замена адреса (новая сид-фраза): прежний сразу закрыт, без приёма.
+      store.setActiveWallet(body.address, body.index ?? 0, null);
       d.onAddressChanged?.(body.address).catch((e) => req.log.error(e));
       return { address: body.address };
     });
@@ -269,6 +404,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const q = z.object({ to: z.string(), amount: z.string().regex(/^\d+$/) }).parse(req.query);
       if (!isTronAddress(q.to)) return reply.code(400).send({ error: 'Неверный адрес получателя' });
       if (q.to === a) return reply.code(400).send({ error: 'Это ваш собственный адрес' });
+      if (store.ownAddresses().includes(q.to)) return reply.code(400).send({ error: 'Это ваш прежний адрес. Перенос с него на текущий — в разделе «Адреса кошелька».' });
       // По очереди, а не разом: без ключа TronGrid пачка одновременных запросов упирается в лимит.
       const energy = await tron.estimateTransferEnergy(a, q.to, BigInt(q.amount), config.usdtContract);
       const price = await tron.getEnergyPriceSun();
@@ -415,8 +551,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const tg = needTg(reply);
       if (!tg) return;
       const { id } = z.object({ id: z.string().regex(/^\d{1,20}$/) }).parse(req.params);
-      const own = store.walletAddress;
-      const list = await tg.suggestions(id, own ? [own] : []);
+      const list = await tg.suggestions(id, store.ownAddresses());
       return list.map((s) => ({ ...s, contactName: store.contactName(s.address), sentBefore: store.hasSentTo(s.address) }));
     });
     api.post('/tg/send-address', async (req, reply) => {

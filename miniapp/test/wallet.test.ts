@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { HDNodeWallet, Mnemonic } from 'ethers';
 import { TronWeb } from 'tronweb';
-import { buildSignedTransfer, deriveAccount, isValidMnemonic, newMnemonic, pickCheckPositions, TRON_PATH } from '../src/lib/wallet';
+import { buildSignedTransfer, deriveAccount, isValidMnemonic, newMnemonic, pickCheckPositions, TRON_PATH, tronPath } from '../src/lib/wallet';
 import { decryptSecret, encryptSecret, lockoutMs, WrongPinError } from '../src/lib/crypto';
 import { fmt, parseUsdt } from '../src/lib/money';
 
@@ -23,6 +23,17 @@ describe('wallet', () => {
     expect(a.privateKey).toBe(node.privateKey.slice(2));
     expect(a.address).toBe(TronWeb.address.fromHex('41' + node.address.slice(2)));
     expect(TronWeb.address.fromPrivateKey(a.privateKey)).toBe(a.address);
+  });
+
+  it('derives next addresses for planned rotation from the same seed (m/44\'/195\'/0\'/0/N)', () => {
+    const m = newMnemonic();
+    expect(tronPath(0)).toBe(TRON_PATH);
+    expect(deriveAccount(m, 0)).toEqual(deriveAccount(m));
+    const a2 = deriveAccount(m, 1);
+    const node = HDNodeWallet.fromMnemonic(Mnemonic.fromPhrase(m), "m/44'/195'/0'/0/1");
+    expect(a2.privateKey).toBe(node.privateKey.slice(2));
+    expect(a2.address).not.toBe(deriveAccount(m).address);
+    expect(() => tronPath(-1)).toThrow();
   });
 
   it('picks distinct check positions', () => {
