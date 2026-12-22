@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type Peer, type SweepPlan, type WalletInfo, type WalletsView } from '../lib/api';
-import { fmt } from '../lib/money';
+import { fmt, shortAddr as short } from '../lib/money';
 import { buildSignedTransfer, buildSignedTrxTransfer } from '../lib/wallet';
 import { useWallet } from '../wallet-context';
-import { Addr, Banner, PinPad, Top, alertMsg, copy, hashQuery, navigate } from '../ui';
+import { Addr, Avatar, Banner, PinPad, Top, alertMsg, copy, hashQuery, navigate } from '../ui';
+import { Icon } from '../icons';
 import { haptic } from '../lib/telegram';
 import { bioEnabled, bioLabel, pinByBio } from '../lib/biometric';
 import { useRecentPeers } from './People';
@@ -18,7 +19,6 @@ export function daysWord(n: number) {
   return n % 10 === 1 && n % 100 !== 11 ? 'день' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'дня' : 'дней';
 }
 const date = (t: number) => new Date(t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
 
 /** Есть ли что переносить со старого адреса: USDT или заметный остаток TRX. */
 export function hasLeftover(x: WalletInfo) {
@@ -99,6 +99,7 @@ export function Wallets() {
 
   const waitTrx = async (txId: string) => {
     for (let n = 0; n < 60; n++) {
+      w.keepAwake();
       await sleep(3000);
       const s = await api.trxStatus(txId).catch(() => null);
       if (s?.status === 'confirmed') return;
@@ -108,6 +109,7 @@ export function Wallets() {
   };
   const waitUsdt = async (txId: string) => {
     for (let n = 0; n < 60; n++) {
+      w.keepAwake();
       await sleep(3000);
       const s = await api.txStatus(txId).catch(() => null);
       if (s?.status === 'confirmed') return;
@@ -230,8 +232,8 @@ export function Wallets() {
     return (
       <div>
         <PinPad title="Введите PIN" hint={what} error={pinErr} busy={busy} onDone={onPin}
-          onBiometric={bio ? async () => { const p = await pinByBio(what); if (p) await onPin(p); } : undefined} bioLabel={bioLabel()} />
-        <button className="link" onClick={() => setStep('plan')}>Отмена</button>
+          onBiometric={bio ? async () => { const p = await pinByBio(what); if (p) await onPin(p); } : undefined} bioLabel={bioLabel()}
+          onCancel={() => setStep('plan')} />
       </div>
     );
   }
@@ -242,11 +244,11 @@ export function Wallets() {
       <div>
         <Top title={done ? 'Готово' : failed ? 'Остановлено' : mode.kind === 'rotate' ? 'Смена адреса' : 'Перенос'} back={null} />
         <div className="card">
-          {stages.map((s) => (
-            <div key={s.key} className="stage">
-              <span className={`dot ${s.state === 'skip' ? '' : s.state === 'wait' ? '' : s.state}`} />
-              <div style={{ flex: 1 }}>
-                <div className="between"><b style={{ opacity: s.state === 'skip' ? 0.5 : 1 }}>{s.title}</b>{s.txId && <a className="hint" href={w.state.explorerTx + s.txId} target="_blank" rel="noreferrer">Tronscan ›</a>}</div>
+          {stages.map((s, i) => (
+            <div key={s.key} className={`step${s.state === 'confirmed' ? ' done' : s.state === 'failed' ? ' bad' : s.state === 'sign' || s.state === 'sent' ? ' busy' : ''}`}>
+              <span>{s.state === 'confirmed' ? <Icon name="check" size={14} width={2.6} /> : s.state === 'skip' ? '–' : i + 1}</span>
+              <div className="grow">
+                <div className="between"><b style={{ opacity: s.state === 'skip' ? 0.5 : 1 }}>{s.title}</b>{s.txId && <a className="accent" href={w.state.explorerTx + s.txId} target="_blank" rel="noreferrer">Tronscan</a>}</div>
                 <div className="hint">{[s.detail, stageText(s.state)].filter(Boolean).join(' · ')}</div>
               </div>
             </div>
@@ -277,7 +279,7 @@ export function Wallets() {
     const fee = plan.rentFeeSun != null ? `≈ ${fmt(plan.rentFeeSun)} TRX за аренду энергии (с баланса CatFee)` : `≈ ${fmt(plan.burnFeeSun)} TRX сжиганием`;
     return (
       <div>
-        <Top title={rotating ? 'Сменить адрес' : 'Перенести средства'} back={null} />
+        <Top title={rotating ? 'Сменить адрес' : 'Перенести средства'} back={() => { setStep('list'); navigate('wallets'); }} />
         {rotating ? (
           <div className="card">
             <div className="hint">Новый адрес №{nextIndex + 1} из той же сид-фразы</div>
@@ -287,9 +289,9 @@ export function Wallets() {
         ) : (
           <div className="card">
             <div className="hint">Со старого адреса №{mode.from.index + 1}</div>
-            <p><Addr a={plan.from} /></p>
+            <Addr a={plan.from} />
             <div className="hint" style={{ marginTop: 6 }}>На текущий</div>
-            <p><Addr a={plan.to} /></p>
+            <Addr a={plan.to} />
           </div>
         )}
         <div className="card">
@@ -315,23 +317,22 @@ export function Wallets() {
           </div>
         )}
         {usdt === 0n && BigInt(plan.trxMoveSun) === 0n && !rotating && <Banner kind="info">На этом адресе нечего переносить.</Banner>}
-        <button disabled={!rotating && usdt === 0n && BigInt(plan.trxMoveSun) === 0n} onClick={() => { setPinErr(''); setStep('pin'); }}>
+        <div className="foot"><button disabled={!rotating && usdt === 0n && BigInt(plan.trxMoveSun) === 0n} onClick={() => { setPinErr(''); setStep('pin'); }}>
           {rotating ? 'Сменить и перенести' : 'Перенести'} · {bio ? bioLabel() : 'PIN'}
-        </button>
-        <button className="link" onClick={() => { setStep('list'); navigate('wallets'); }}>Отмена</button>
+        </button></div>
       </div>
     );
   }
 
   return (
     <div>
-      <Top title="Адреса кошелька" back="contacts" />
+      <Top title="Адреса кошелька" back="settings" />
       {err && <Banner kind="danger">{err}</Banner>}
       {!view && !err && <p className="hint">Загрузка…</p>}
       {active && (
         <div className="card">
           <div className="between"><h2>Текущий адрес №{active.index + 1}</h2><span className="tag">{days(Date.now() - active.createdAt)} {daysWord(days(Date.now() - active.createdAt))}</span></div>
-          <p style={{ margin: '8px 0' }}><Addr a={active.address} /></p>
+          <div style={{ margin: '10px 0' }}><Addr a={active.address} /></div>
           <div className="between"><span className="hint">Баланс</span><span>{active.usdtRaw != null ? `${fmt(active.usdtRaw)} USDT · ${fmt(active.trxSun ?? '0')} TRX` : '—'}</span></div>
           {view?.rotateDue && <Banner kind="warn">Адрес используется дольше {view.rotateEveryDays} {daysWord(view.rotateEveryDays)}: по вашему плану его пора сменить.</Banner>}
           <button style={{ marginTop: 12 }} disabled={busy || !w.canSign} onClick={openRotate}>Сменить на новый адрес</button>
@@ -355,21 +356,21 @@ export function Wallets() {
         <div className="card" style={{ paddingTop: 6, paddingBottom: 6 }}>
           <h2 style={{ padding: '6px 0' }}>Прежние адреса</h2>
           {old.map((x) => (
-            <div key={x.address} className="contact" style={{ cursor: 'default', alignItems: 'flex-start' }}>
-              <span className="txicon">{x.index + 1}</span>
+            <div key={x.address} className="item" style={{ display: 'flex', alignItems: 'flex-start' }}>
+              <Avatar small name={String(x.index + 1)} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="between">
                   <span className="mono" style={{ fontSize: 14 }}>{short(x.address)}</span>
                   <span className="tag">{x.status === 'receiving' && x.receiveUntil ? `на приёме до ${date(x.receiveUntil)}` : 'закрыт'}</span>
                 </div>
                 <div className="hint">
-                  {date(x.createdAt)} — {x.archivedAt ? date(x.archivedAt) : ''}
+                  {date(x.createdAt)}{x.archivedAt ? ` – ${date(x.archivedAt)}` : ''}
                   {x.usdtRaw != null ? ` · ${fmt(x.usdtRaw)} USDT · ${fmt(x.trxSun ?? '0')} TRX` : ''}
                 </div>
                 {hasLeftover(x) && w.canSign && (
-                  <button className="secondary" style={{ marginTop: 8, minHeight: 40 }} disabled={busy} onClick={() => openSweep(x)}>Перенести на текущий</button>
+                  <button className="secondary" style={{ marginTop: 8, minHeight: 44 }} disabled={busy} onClick={() => openSweep(x)}>Перенести на текущий</button>
                 )}
-                <button className="link" style={{ minHeight: 32, padding: 0 }} onClick={async () => { if (await copy(x.address)) alertMsg('Адрес скопирован'); }}>Копировать адрес</button>
+                <button className="link" style={{ padding: 0 }} onClick={async () => { if (await copy(x.address)) alertMsg('Адрес скопирован'); }}>Копировать адрес</button>
               </div>
             </div>
           ))}
@@ -386,7 +387,7 @@ function stageText(s: StageState) {
 
 /** После смены: отправить новый адрес выбранным собеседникам в Telegram. */
 function NotifyPeers({ address, onClose }: { address: string; onClose: () => void }) {
-  const { peers } = useRecentPeers();
+  const peers = useRecentPeers();
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [sent, setSent] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -404,17 +405,17 @@ function NotifyPeers({ address, onClose }: { address: string; onClose: () => voi
   };
   return (
     <div>
-      <Top title="Сообщить новый адрес" back={null} />
-      <div className="card"><div className="hint">Новый адрес</div><p><Addr a={address} /></p>
+      <Top title="Сообщить новый адрес" back={onClose} />
+      <div className="card"><div className="hint">Новый адрес</div><Addr a={address} />
         <button className="secondary" style={{ marginTop: 8 }} onClick={async () => { if (await copy(address)) alertMsg('Адрес скопирован'); }}>Копировать</button>
       </div>
       {peers && peers.length > 0 ? (
         <div className="card" style={{ paddingTop: 4, paddingBottom: 4 }}>
           {peers.map((p) => (
-            <label key={p.id} className="check contact" style={{ margin: 0 }}>
+            <label key={p.id} className="check">
               <input type="checkbox" disabled={sent.has(p.id)} checked={picked.has(p.id) || sent.has(p.id)} onChange={() => toggle(p)} />
               <span style={{ flex: 1 }}>{p.name}{p.username ? <span className="hint"> @{p.username}</span> : null}</span>
-              {sent.has(p.id) && <span className="hint">отправлено ✓</span>}
+              {sent.has(p.id) && <span className="hint">отправлено</span>}
             </label>
           ))}
         </div>

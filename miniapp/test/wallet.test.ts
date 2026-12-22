@@ -76,7 +76,7 @@ describe('pin encryption', () => {
 describe('money', () => {
   it('parses and formats', () => {
     expect(parseUsdt('1 000'.replace(' ', ''))).toBe(1_000_000_000n);
-    expect(fmt(1_234_567_890n)).toBe('1 234.56789');
+    expect(fmt(1_234_567_890n)).toBe('1\u00a0234,56789');
     expect(() => parseUsdt('1.1234567')).toThrow();
   });
 });

@@ -57,7 +57,8 @@ export function getKeyStore(): Promise<KeyStore | null> {
 }
 
 export async function loadSeedBlob(store: KeyStore, network: Network): Promise<EncryptedBlob | null> {
-  const v = await store.get(seedKey(network));
+  // Копия под вторым ключом остаётся, только если смена PIN оборвалась между удалением и записью.
+  const v = (await store.get(seedKey(network))) ?? (await store.get(prevKey(network)).catch(() => null));
   return v ? (JSON.parse(v) as EncryptedBlob) : null;
 }
 
@@ -68,8 +69,27 @@ export async function saveSeedBlob(store: KeyStore, blob: EncryptedBlob, network
   if (check !== JSON.stringify(blob)) throw new Error('Не удалось сохранить ключ в защищённое хранилище');
 }
 
+const prevKey = (network: Network) => `${seedKey(network)}_prev`;
+
+/**
+ * Заменить зашифрованный сид (смена PIN). Пока новая запись не проверена, прежняя лежит рядом
+ * под другим ключом: обрыв посередине не должен оставить телефон без ключа.
+ */
+export async function replaceSeedBlob(store: KeyStore, old: EncryptedBlob, next: EncryptedBlob, network: Network) {
+  await store.set(prevKey(network), JSON.stringify(old));
+  try {
+    await saveSeedBlob(store, next, network);
+  } catch (e) {
+    await saveSeedBlob(store, old, network);
+    await store.remove(prevKey(network)).catch(() => undefined);
+    throw e;
+  }
+  await store.remove(prevKey(network)).catch(() => undefined);
+}
+
 export async function removeSeed(store: KeyStore, network: Network) {
   await store.remove(seedKey(network));
+  await store.remove(prevKey(network)).catch(() => undefined);
 }
 
 // Счётчик неверных PIN (не секрет).

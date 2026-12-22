@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { tg } from './telegram';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
@@ -11,8 +11,7 @@ export function applyTheme(m: ThemeMode = getThemeMode()) {
   const t = resolve(m);
   document.documentElement.dataset.theme = t;
   const bg = t === 'dark' ? '#0b0b0b' : '#ffffff';
-  const head = bg;
-  try { tg?.setBackgroundColor?.(bg); tg?.setHeaderColor?.(head); } catch { /* старые клиенты */ }
+  try { tg?.setBackgroundColor?.(bg); tg?.setHeaderColor?.(bg); } catch { /* старые клиенты */ }
 }
 
 export function getThemeMode(): ThemeMode {
@@ -20,21 +19,20 @@ export function getThemeMode(): ThemeMode {
   return v === 'light' || v === 'dark' ? v : 'auto';
 }
 
-/** Дневная/ночная тема: по умолчанию как в Telegram, можно закрепить вручную. */
-export function useTheme() {
-  const [mode, setMode] = useState<ThemeMode>(getThemeMode);
+export const THEME_LABEL: Record<ThemeMode, string> = { auto: 'как в Telegram', light: 'дневная', dark: 'ночная' };
+
+/** Дневная/ночная тема: по умолчанию как в Telegram, можно закрепить в настройках. */
+export function setThemeMode(m: ThemeMode) {
+  if (m === 'auto') localStorage.removeItem(KEY);
+  else localStorage.setItem(KEY, m);
+  applyTheme(m);
+}
+
+/** Тема Telegram сменилась, пока кошелёк открыт. */
+export function useAutoTheme() {
   useEffect(() => {
-    applyTheme(mode);
-    if (mode !== 'auto') return;
-    const on = () => applyTheme('auto');
+    const on = () => applyTheme();
     tg?.onEvent?.('themeChanged', on);
     return () => tg?.offEvent?.('themeChanged', on);
-  }, [mode]);
-  const next = () => {
-    const cur = resolve(mode);
-    const m: ThemeMode = cur === 'dark' ? 'light' : 'dark';
-    localStorage.setItem(KEY, m);
-    setMode(m);
-  };
-  return { theme: resolve(mode), next };
+  }, []);
 }
