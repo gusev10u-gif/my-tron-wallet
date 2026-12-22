@@ -94,4 +94,16 @@ describe('Store', () => {
     expect(store.walletStatus(old, 6000)).toBe('closed');
     expect(store.walletStatus(store.getWallet(B)!)).toBe('active');
   });
+
+  it('поиск: имя контакта и кириллица без учёта регистра', () => {
+    const store = new Store(':memory:');
+    store.insertTx(tx(1, 1000, 'out', A));
+    store.insertTx(tx(2, 2000, 'in', B));
+    store.upsertContact(A, 'Ромашка');
+    store.updateTxNotes(h(2), { note: 'Предоплата' });
+    const find = (q: string) => store.listTx({ q }).map((t) => t.tx_hash);
+    expect(find('ромаш')).toEqual([h(1)]);
+    expect(find('ПРЕДОПЛАТА')).toEqual([h(2)]);
+    expect(find('100%')).toEqual([]);
+  });
 });

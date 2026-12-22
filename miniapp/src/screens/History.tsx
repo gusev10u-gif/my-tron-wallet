@@ -1,148 +1,175 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, type Tx } from '../lib/api';
-import { fmt } from '../lib/money';
+import { fmt, shortAddr } from '../lib/money';
+import { categories, groupOps, opHashes, periods, totals, type Op } from '../lib/ops';
 import { useWallet } from '../wallet-context';
-import { Addr, Banner, Top, alertMsg, hashQuery, navigate } from '../ui';
-import { tg } from '../lib/telegram';
+import { Addr, Banner, IconBtn, Option, Row, Sheet, TabBar, Top, alertMsg, copy, hashQuery, navigate } from '../ui';
+import { Icon } from '../icons';
+import { CategoryChips, OpDays } from './Ops';
+import { ExportSheet } from './Export';
+import { haptic, tg } from '../lib/telegram';
 
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-6)}`;
-
-export function TxItem({ t, onOpen, hide }: { t: Tx; onOpen?: (t: Tx) => void; hide?: boolean }) {
-  const d = new Date(t.time);
-  return (
-    <div className={`tx${t.suspicious ? ' suspicious' : ''}`} onClick={() => onOpen?.(t)} style={{ cursor: onOpen ? 'pointer' : 'default', alignItems: 'center' }}>
-      <span className="txicon">{t.internal ? '⇄' : t.direction === 'in' ? '↓' : '↑'}</span>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div>{t.internal ? 'Перенос на новый адрес' : t.contactName ?? t.label ?? short(t.counterparty)}{t.status === 'pending' ? ' ⏳' : t.status === 'failed' ? ' ❌' : ''}</div>
-        <div className="hint">
-          {d.toLocaleDateString('ru-RU')} {d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
-          {t.category ? ` · ${t.category}` : ''}
-          {t.suspicious ? ' · ⚠️ возможна подмена адреса' : ''}
-        </div>
-      </div>
-      <div className={`amt ${t.internal ? '' : t.direction}`} style={{ whiteSpace: 'nowrap', fontWeight: 600, color: t.internal ? 'var(--hint)' : undefined }}>
-        {t.internal ? '' : t.direction === 'in' ? '+' : '−'}{hide ? '•••' : fmt(t.amountRaw)}
-      </div>
-    </div>
-  );
-}
-
-function TxDetails({ t, onClose, onSaved }: { t: Tx; onClose: () => void; onSaved: (t: Tx) => void }) {
+function OpDetails({ o, cats, onClose, onSaved }: { o: Op; cats: string[]; onClose: () => void; onSaved: (txs: Tx[]) => void }) {
   const w = useWallet();
+  const t = o.main;
   const [label, setLabel] = useState(t.label ?? '');
   const [category, setCategory] = useState(t.category ?? '');
   const [note, setNote] = useState(t.note ?? '');
   const [contactName, setContactName] = useState('');
+  const [contactSaved, setContactSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const chips = category && !cats.includes(category) ? [category, ...cats] : cats;
   const save = async () => {
-    const u = await api.updateTx(t.hash, { label: label || null, category: category || null, note: note || null });
-    onSaved(u);
+    setBusy(true);
+    try {
+      const body = { label: label.trim() || null, category: category.trim() || null, note: note.trim() || category.trim() || null };
+      const saved: Tx[] = [];
+      for (const h of opHashes(o)) saved.push(await api.updateTx(h, body));
+      haptic('success');
+      onSaved(saved);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
   };
+  const sign = t.internal ? '' : t.direction === 'in' ? '+' : '−';
   return (
     <div>
-      <Top title={t.internal ? 'Перенос между своими' : t.direction === 'in' ? 'Получено' : 'Отправлено'} back={null} />
-      {t.suspicious && <Banner kind="danger">Перевод с адреса, похожего на ваш или знакомый: начало и конец совпадают, середина другая. Это частый приём подмены адреса: не копируйте этот адрес из истории.</Banner>}
+      <Top title={t.internal ? 'Перенос между своими' : t.direction === 'in' ? 'Получено' : 'Отправлено'} back={onClose} />
+      <div className="sum">
+        <span className={`num lg${t.direction === 'in' && !t.internal ? ' in' : ''}`}>{sign}{fmt(o.amountRaw)} <small>USDT</small></span>
+        <span className="hint">{new Date(t.time).toLocaleString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+        {o.test && <span className="hint">Тест {fmt(o.test.amountRaw)} и остаток {fmt(t.amountRaw)}</span>}
+      </div>
+      {t.suspicious && <Banner kind="danger">Адрес похож на ваш или знакомый: начало и конец совпадают, середина другая. Так подменяют адреса. Не копируйте его из истории.</Banner>}
+      {t.internal && t.wallet && <p className="hint">Со старого адреса {shortAddr(t.wallet)} на новый. Это не доход и не расход, в итоги не входит.</p>}
       <div className="card">
-        <div className="big">{t.internal ? '' : t.direction === 'in' ? '+' : '−'}{fmt(t.amountRaw)} USDT</div>
-        {t.internal && t.wallet && <p className="hint">Со старого адреса {short(t.wallet)} на новый. Это не доход и не расход: в итоги не входит.</p>}
-        <p className="hint">{new Date(t.time).toLocaleString('ru-RU')}</p>
-        <div className="hint">{t.internal ? 'Новый адрес' : t.direction === 'in' ? 'Отправитель' : 'Получатель'}</div>
-        <p><Addr a={t.counterparty} /></p>
-        {t.feeSun != null && <div className="between"><span className="hint">Комиссия</span><span>{fmt(t.feeSun)} TRX</span></div>}
-        {t.energyUsed != null && <div className="between"><span className="hint">Энергия</span><span>{t.energyUsed.toLocaleString('ru-RU')}</span></div>}
-        <div className="between"><span className="hint">Статус</span><span>{t.status === 'confirmed' ? 'подтверждено' : t.status === 'pending' ? 'отправлено' : `ошибка${t.failReason ? ': ' + t.failReason : ''}`}</span></div>
-        <button className="link" onClick={() => tg?.openLink(w.state.explorerTx + t.hash)}>Открыть в Tronscan ›</button>
+        <div className="between" style={{ marginBottom: 10 }}>
+          <span className="hint">{t.internal ? 'Новый адрес' : t.direction === 'in' ? 'Отправитель' : 'Получатель'}</span>
+          {t.contactName && <b>{t.contactName}</b>}
+        </div>
+        <Addr a={t.counterparty} />
+      </div>
+      <div className="group">
+        <Row title="Статус" value={t.status === 'confirmed' ? 'подтверждено' : t.status === 'pending' ? 'ждёт подтверждения' : `не прошёл${t.failReason ? ': ' + t.failReason : ''}`} />
+        {t.feeSun != null && <Row title="Комиссия сети" value={`${fmt((t.feeSun ?? 0) + (o.test?.feeSun ?? 0))} TRX`} />}
+        <Row title="Открыть в Tronscan" onClick={() => tg?.openLink(w.state.explorerTx + t.hash)} />
+        {o.test && <Row title="Тест в Tronscan" onClick={() => tg?.openLink(w.state.explorerTx + o.test!.hash)} />}
+        {!t.suspicious && <Row title="Скопировать адрес" onClick={async () => { if (await copy(t.counterparty)) alertMsg('Адрес скопирован'); }} />}
       </div>
       {t.tgSource && (
         <div className="card">
           <div className="hint">Адрес взят из Telegram</div>
-          <p style={{ margin: '4px 0' }}><b>{t.tgSource.peerName}</b> · {t.tgSource.fromMe ? 'вы писали' : 'писал(а)'} {new Date(t.tgSource.date).toLocaleString('ru-RU')}</p>
-          <p className="hint" style={{ margin: '0 0 8px' }}>«{t.tgSource.snippet}»</p>
+          <p style={{ margin: '4px 0' }}><b>{t.tgSource.peerName}</b> · {t.tgSource.fromMe ? 'ваше сообщение' : 'сообщение'} {new Date(t.tgSource.date).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p>
+          <p className="hint" style={{ margin: '0 0 10px' }}>«{t.tgSource.snippet}»</p>
           <button className="secondary" onClick={async () => {
             try {
               await api.tgForwardSource(t.hash);
               alertMsg('Сообщение переслано в «Избранное». Откройте его и нажмите стрелку рядом с сообщением, чтобы перейти к нему в чате.');
             } catch (e) { alertMsg((e as Error).message); }
-          }}>Переслать сообщение в «Избранное»</button>
-          {t.tgSource.username && <button className="link" onClick={() => tg?.openTelegramLink(`https://t.me/${t.tgSource!.username}`)}>Открыть чат с {t.tgSource.peerName} ›</button>}
+          }}>Переслать в «Избранное»</button>
+          {t.tgSource.username && <button className="link" onClick={() => tg?.openTelegramLink(`https://t.me/${t.tgSource!.username}`)}>Открыть чат с {t.tgSource.peerName}</button>}
         </div>
       )}
-      <label>Метка контрагента</label>
+      <b style={{ marginTop: 6 }}>За что платёж</b>
+      <CategoryChips list={chips} value={category} onPick={setCategory} />
+      <textarea value={note} maxLength={200} rows={2} aria-label="Комментарий" placeholder="Комментарий словами" onChange={(e) => setNote(e.target.value)} />
+      <label>Метка для этого перевода</label>
       <input value={label} maxLength={64} placeholder="Биржа, Поставщик…" onChange={(e) => setLabel(e.target.value)} />
-      <label>Категория</label>
-      <input value={category} maxLength={64} placeholder="Оплата услуг…" onChange={(e) => setCategory(e.target.value)} />
-      <label>Комментарий</label>
-      <textarea value={note} maxLength={200} rows={2} onChange={(e) => setNote(e.target.value)} />
-      <p />
-      <button onClick={save}>Сохранить</button>
-      {!t.suspicious && !t.contactName && (
+      {!t.suspicious && !t.contactName && !t.internal && (contactSaved ? <p className="hint">Контакт сохранён.</p> : (
         <>
           <label>Добавить адрес в контакты</label>
           <div className="row">
-            <input style={{ flex: 3 }} value={contactName} placeholder="Имя" onChange={(e) => setContactName(e.target.value)} />
-            <button className="secondary" style={{ flex: 1 }} disabled={!contactName} onClick={async () => { await api.addContact(t.counterparty, contactName); alertMsg('Контакт сохранён'); }}>OK</button>
+            <input value={contactName} maxLength={64} placeholder="Имя" onChange={(e) => setContactName(e.target.value)} />
+            <button className="secondary small" disabled={!contactName.trim()} onClick={async () => { try { await api.addContact(t.counterparty, contactName.trim()); setContactSaved(true); } catch (e) { setErr((e as Error).message); } }}>Добавить</button>
           </div>
         </>
-      )}
-      <button className="link" onClick={onClose}>‹ К истории</button>
+      ))}
+      {err && <Banner kind="danger">{err}</Banner>}
+      <div className="foot"><button disabled={busy} onClick={save}>Сохранить</button></div>
     </div>
   );
 }
 
+const PAGE = 500;
+/** Все операции периода: сервер отдаёт не больше 500 за раз, а итоги должны быть полными. */
+async function loadAll(q: Record<string, string | number | undefined>): Promise<Tx[]> {
+  const out: Tx[] = [];
+  for (let offset = 0; offset < PAGE * 20; offset += PAGE) {
+    const part = await api.transactions({ ...q, limit: PAGE, offset });
+    out.push(...part);
+    if (part.length < PAGE) break;
+  }
+  return out;
+}
+
 export function History() {
+  const list = useMemo(() => periods(), []);
+  const [period, setPeriod] = useState(list[0]!);
   const [dir, setDir] = useState<'' | 'in' | 'out'>('');
   const [q, setQ] = useState('');
-  const [period, setPeriod] = useState<'all' | 'month' | 'year'>('all');
-  const [txs, setTxs] = useState<Tx[]>([]);
-  const [open, setOpen] = useState<Tx | null>(null);
+  const [txs, setTxs] = useState<Tx[] | null>(null);
+  const [recent, setRecent] = useState<Tx[]>([]);
+  const [open, setOpen] = useState<Op | null>(null);
+  const [fromHome, setFromHome] = useState(false);
+  const [sheet, setSheet] = useState<'' | 'period' | 'export'>('');
+  const [err, setErr] = useState('');
+  const query = q.trim();
 
+  // Поиск идёт по всей истории, а не по выбранному месяцу.
+  const fetchTxs = () => loadAll(query ? { q: query } : { from: period.from, to: period.to });
   useEffect(() => {
-    const now = new Date();
-    const from = period === 'month' ? Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) : period === 'year' ? Date.UTC(now.getUTCFullYear(), 0, 1) : undefined;
-    const t = setTimeout(() => api.transactions({ direction: dir || undefined, q: q || undefined, from, limit: 500 }).then(setTxs).catch(() => undefined), 250);
-    return () => clearTimeout(t);
-  }, [dir, q, period]);
+    let live = true;
+    const t = setTimeout(() => {
+      fetchTxs().then((r) => { if (live) { setTxs(r); setErr(''); } }).catch((e) => { if (live) setErr((e as Error).message); });
+    }, query ? 250 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [query, period]);
 
-  // Переход с главного экрана: history?tx=<hash> сразу открывает операцию.
+  // history?tx=<hash> открывает операцию сразу: с главного экрана или из сообщения бота.
   const wanted = hashQuery().get('tx');
   useEffect(() => {
-    if (!wanted || open) return;
-    const t = txs.find((x) => x.hash === wanted);
-    if (t) { setOpen(t); navigate('history'); }
-  }, [wanted, txs]);
+    api.transactions({ limit: 200 }).then((r) => {
+      setRecent(r);
+      if (!wanted) return;
+      const find = (x: Tx[]) => groupOps(x).find((o) => opHashes(o).includes(wanted));
+      const o = find(r);
+      if (o) setOpen(o);
+      else void api.transactions({ q: wanted, limit: 1 }).then((x) => { const f = find(x); if (f) setOpen(f); }).catch(() => undefined);
+    }).catch(() => undefined);
+    if (wanted) { setFromHome(hashQuery().get('from') === 'home'); navigate('history'); }
+  }, []);
 
-  if (open) return <TxDetails t={open} onClose={() => setOpen(null)} onSaved={(u) => { setTxs(txs.map((x) => (x.hash === u.hash ? u : x))); setOpen(null); }} />;
+  const close = () => { if (fromHome) { navigate(''); return; } setOpen(null); };
+  if (open) return <OpDetails key={open.key} o={open} cats={categories(recent)} onClose={close} onSaved={() => { if (!fromHome) void fetchTxs().then(setTxs).catch(() => undefined); close(); }} />;
 
-  let inSum = 0n, outSum = 0n;
-  for (const t of txs) if (t.status !== 'failed' && !t.suspicious && !t.internal) (t.direction === 'in' ? (inSum += BigInt(t.amountRaw)) : (outSum += BigInt(t.amountRaw)));
-
-  const exportToChat = async (format: 'csv' | 'xlsx') => {
-    try {
-      await api.exportToChat(format, period);
-      alertMsg('Файл отправлен в чат с ботом');
-    } catch (e) {
-      alertMsg((e as Error).message);
-    }
-  };
+  const shown = (txs ?? []).filter((t) => !dir || t.direction === dir);
+  const sum = totals(txs ?? []);
+  const ops = groupOps(shown);
 
   return (
-    <div>
-      <Top title="История" />
-      <input placeholder="Поиск: адрес, метка, комментарий" value={q} onChange={(e) => setQ(e.target.value)} />
-      <div className="tabs">
-        {(['', 'in', 'out'] as const).map((d) => <button key={d} className={dir === d ? 'on' : ''} onClick={() => setDir(d)}>{d === '' ? 'Все' : d === 'in' ? 'Входящие' : 'Исходящие'}</button>)}
+    <>
+      <div>
+        <Top title="История" back={null} right={<IconBtn icon="share" label="Выгрузить историю" size={22} onClick={() => setSheet('export')} />} />
+        <div className="search"><Icon name="search" /><input value={q} aria-label="Поиск" placeholder="Имя, адрес, комментарий" onChange={(e) => setQ(e.target.value)} />{q && <IconBtn icon="close" label="Очистить" onClick={() => setQ('')} />}</div>
+        <div className="between">
+          {query ? <h1>Найдено</h1> : <button className="monthbtn" onClick={() => setSheet('period')}>{period.title}<Icon name="chevronDown" /></button>}
+          <b className="nowrap" style={{ textAlign: 'right' }}><span className="in">+{fmt(sum.inRaw)}</span>&nbsp; −{fmt(sum.outRaw)}</b>
+        </div>
+        <div className="seg">
+          {(['', 'in', 'out'] as const).map((d) => <button key={d} className={dir === d ? 'on' : ''} onClick={() => setDir(d)}>{d === '' ? 'Все' : d === 'in' ? 'Входящие' : 'Исходящие'}</button>)}
+        </div>
+        {err && <Banner kind="danger">{err}</Banner>}
+        {txs && (ops.length ? <OpDays ops={ops} onOpen={setOpen} /> : <p className="hint center" style={{ marginTop: 24 }}>{query ? 'Ничего не найдено.' : 'За этот период операций нет.'}</p>)}
+        {sheet === 'period' && (
+          <Sheet title="Период" onClose={() => setSheet('')}>
+            {list.map((p) => <Option key={p.id} title={p.title} on={p.id === period.id} onClick={() => { setTxs(null); setPeriod(p); setSheet(''); }} />)}
+          </Sheet>
+        )}
+        {sheet === 'export' && <ExportSheet onClose={() => setSheet('')} />}
       </div>
-      <div className="tabs">
-        {(['month', 'year', 'all'] as const).map((p) => <button key={p} className={period === p ? 'on' : ''} onClick={() => setPeriod(p)}>{p === 'month' ? 'Месяц' : p === 'year' ? 'Год' : 'Всё время'}</button>)}
-      </div>
-      <div className="card between">
-        <span>Получено <b>+{fmt(inSum)}</b></span>
-        <span>Отправлено <b>−{fmt(outSum)}</b></span>
-      </div>
-      <div className="card">{txs.length ? txs.map((t) => <TxItem key={t.hash} t={t} onOpen={setOpen} />) : <p className="hint">Ничего не найдено.</p>}</div>
-      <div className="row">
-        <button className="secondary" onClick={() => exportToChat('csv')}>CSV в чат</button>
-        <button className="secondary" onClick={() => exportToChat('xlsx')}>Excel в чат</button>
-      </div>
-    </div>
+      <TabBar on="history" />
+    </>
   );
 }

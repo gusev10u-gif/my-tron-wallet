@@ -285,9 +285,13 @@ export class Store {
     if (f.from !== undefined) { where.push('time >= ?'); args.push(f.from); }
     if (f.to !== undefined) { where.push('time < ?'); args.push(f.to); }
     if (f.q) {
-      where.push('(counterparty LIKE ? OR label LIKE ? OR category LIKE ? OR note LIKE ? OR tx_hash LIKE ?)');
-      const like = `%${f.q}%`;
-      args.push(like, like, like, like, like);
+      // LIKE в SQLite не различает регистр только у латиницы, поэтому кириллицу ищем в трёх написаниях.
+      const low = f.q.toLowerCase();
+      const forms = [...new Set([f.q, low, low.charAt(0).toUpperCase() + low.slice(1)])].map((x) => `%${x}%`);
+      const cols = ['counterparty', 'label', 'category', 'note', 'tx_hash'];
+      const any = [...cols.map((c) => `${c} LIKE ?`), 'counterparty IN (SELECT address FROM contacts WHERE name LIKE ?)'].join(' OR ');
+      where.push(`(${forms.map(() => any).join(' OR ')})`);
+      for (const x of forms) args.push(...Array<string>(cols.length + 1).fill(x));
     }
     const sql = `SELECT * FROM transactions ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
                  ORDER BY time DESC LIMIT ? OFFSET ?`;

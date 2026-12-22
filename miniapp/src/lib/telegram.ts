@@ -40,6 +40,7 @@ export interface WebApp {
   onEvent?: (e: string, cb: () => void) => void;
   offEvent?: (e: string, cb: () => void) => void;
   enableClosingConfirmation?: () => void;
+  BackButton?: { show(): void; hide(): void; onClick(cb: () => void): void; offClick(cb: () => void): void };
   HapticFeedback?: { notificationOccurred(t: 'error' | 'success' | 'warning'): void };
   SecureStorage?: SecureStorageApi;
   BiometricManager?: BiometricManagerApi;

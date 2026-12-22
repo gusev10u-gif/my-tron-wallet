@@ -38,9 +38,9 @@ export interface ApiDeps {
 export type FeeMode = 'rent' | 'burn';
 export const DEFAULT_TRANSFER_LIMIT_USDT = 1000;
 
-/** «Отправил 12 000 USDT» + ссылка Tronscan: собеседнику после перевода. Без копеек, если их нет. */
-export function txLinkText(totalRaw: bigint | string, link: string): string {
-  return `Отправил ${formatUsdt(totalRaw).replace(/\.00$/, '')} USDT\n${link}`;
+/** «Отправил 11989 USDT» + ссылка Tronscan: собеседнику после перевода. Без копеек, если их нет. */
+export function txLinkText(amountRaw: bigint | string, link: string): string {
+  return `Отправил ${formatUsdt(amountRaw).replace(/\.00$/, '')} USDT\n${link}`;
 }
 
 export function testNoticeText(amountRaw: string): string {
@@ -146,6 +146,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       trxLowThreshold: config.TRX_LOW_THRESHOLD,
       transferLimitUsdt: settings().transferLimitUsdt,
       walletIndex: store.walletIndex,
+      backupHourUtc: config.BACKUP_PASSWORD ? config.BACKUP_HOUR_UTC : null,
     }));
 
     // ---- свои адреса и плановая смена ----
@@ -578,7 +579,8 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
 
     /**
      * После перевода: собеседнику от имени владельца уходит «Отправил N USDT» и ссылка Tronscan на итоговую транзакцию.
-     * При переводе с тестом сумма считается вместе с тестовыми 11 USDT (testTxId).
+     * N — сумма самой этой транзакции: про тестовые 11 USDT собеседник уже получил отдельное сообщение,
+     * и по ссылке он видит ровно эту сумму. testTxId присылают прежние версии Mini App, он не используется.
      */
     api.post('/tg/tx-link', async (req, reply) => {
       const tg = needTg(reply);
@@ -587,12 +589,7 @@ export async function buildApi(d: ApiDeps): Promise<FastifyInstance> {
       const b = z.object({ id: z.string().regex(/^\d{1,20}$/), txId: hex, testTxId: hex.optional() }).parse(req.body);
       const tx = store.getTx(b.txId);
       if (!tx || tx.direction !== 'out' || tx.status === 'failed') return reply.code(404).send({ error: 'Перевод не найден' });
-      let total = BigInt(tx.amount_raw);
-      if (b.testTxId && b.testTxId !== b.txId) {
-        const t = store.getTx(b.testTxId);
-        if (t && t.direction === 'out' && t.status !== 'failed' && t.counterparty === tx.counterparty) total += BigInt(t.amount_raw);
-      }
-      const text = txLinkText(total, config.explorerTx + tx.tx_hash);
+      const text = txLinkText(tx.amount_raw, config.explorerTx + tx.tx_hash);
       await tg.sendText(b.id, text);
       return { ok: true, text };
     });

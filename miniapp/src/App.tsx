@@ -7,7 +7,11 @@ import { Ctx, type WalletCtx } from './wallet-context';
 import { unlockSeed, unlockWithPin } from './pin';
 import { deriveAccount } from './lib/wallet';
 import { Banner, PinPad, confirmMsg, useRoute } from './ui';
-import { bioAsked, bioAvailable, bioEnabled, bioLabel, enableBio, pinByBio, setBioAsked } from './lib/biometric';
+import { Icon } from './icons';
+import { getAutoLockMin } from './lib/autolock';
+import { reencryptSeed } from './lib/change-pin';
+import { useAutoTheme } from './lib/theme';
+import { bioAsked, bioAvailable, bioEnabled, bioLabel, disableBio, enableBio, pinByBio, setBioAsked } from './lib/biometric';
 import { Onboarding } from './screens/Onboarding';
 import { Home } from './screens/Home';
 import { Receive } from './screens/Receive';
@@ -17,8 +21,7 @@ import { History } from './screens/History';
 import { Comments } from './screens/Comments';
 import { Contacts } from './screens/Contacts';
 import { Wallets } from './screens/Wallets';
-
-const AUTO_LOCK_MS = 5 * 60_000;
+import { Settings } from './screens/Settings';
 
 export function App() {
   const [state, setState] = useState<State | null>(null);
@@ -32,6 +35,7 @@ export function App() {
   const [bio, setBio] = useState(false);
   const bioPrompted = useRef(false);
   const route = useRoute();
+  useAutoTheme();
 
   const reload = useCallback(async () => {
     try {
@@ -51,17 +55,17 @@ export function App() {
     void reload();
   }, [reload]);
 
-  // автоблокировка после 5 минут бездействия
+  // автоблокировка после бездействия, срок выбирается в настройках
   useEffect(() => {
     const touch = () => { lastActivity.current = Date.now(); };
     window.addEventListener('pointerdown', touch);
     window.addEventListener('keydown', touch);
-    const t = setInterval(() => { if (Date.now() - lastActivity.current > AUTO_LOCK_MS) setLocked(true); }, 10_000);
+    const t = setInterval(() => { if (Date.now() - lastActivity.current > getAutoLockMin() * 60_000) setLocked(true); }, 5_000);
     return () => { clearInterval(t); window.removeEventListener('pointerdown', touch); window.removeEventListener('keydown', touch); };
   }, []);
 
   if (!insideTelegram() && !import.meta.env.DEV) {
-    return <div className="status"><div className="icon">🔒</div><p>Откройте кошелёк из Telegram-бота.</p></div>;
+    return <div className="status"><Icon name="lock" size={54} width={1.4} /><p>Откройте кошелёк из Telegram-бота.</p></div>;
   }
   if (error) return <div><Banner kind="danger">Не удалось подключиться к серверу: {error}</Banner><button onClick={() => { setError(''); void reload(); }}>Повторить</button></div>;
   if (!state || store === undefined) return <div className="status"><p className="hint">Загрузка…</p></div>;
@@ -85,6 +89,18 @@ export function App() {
     return indexes.map((i) => deriveAccount(seed, i));
   };
 
+  const changePin: WalletCtx['changePin'] = async (oldPin, newPin) => {
+    if (!blob || !store) throw new Error('Ключа на этом устройстве нет');
+    const seed = await unlockSeed(blob, oldPin);
+    setBlob(await reencryptSeed(store, state.network, blob, seed, newPin));
+    lastActivity.current = Date.now();
+    // Биометрия хранит PIN: без обновления она подставляла бы прежний.
+    if (!(await bioEnabled())) return true;
+    if (await enableBio(newPin)) return true;
+    await disableBio();
+    return false;
+  };
+
   // Есть ключ — сначала PIN (или Face ID / отпечаток, если включены).
   if (blob && locked) {
     const doUnlock = async (pin: string, viaBio = false) => {
@@ -96,7 +112,7 @@ export function App() {
         setLocked(false);
         if (!viaBio && !bioAsked() && (await bioAvailable()) && !(await bioEnabled())) {
           setBioAsked();
-          if (await confirmMsg(`Входить и подписывать переводы по ${bioLabel()} вместо PIN? Отключить можно в разделе «Контакты» → «Безопасность».`)) await enableBio(pin);
+          if (await confirmMsg(`Входить и подписывать переводы по ${bioLabel()} вместо PIN? Отключить можно в разделе «Настройки».`)) await enableBio(pin);
         }
       } catch (e) {
         setPinErr((e as Error).message);
@@ -124,11 +140,13 @@ export function App() {
     canSign: !!store && !!blob,
     unlock,
     unlockAccounts,
+    changePin,
+    keepAwake: () => { lastActivity.current = Date.now(); },
     reload,
     lock: () => setLocked(true),
   };
 
-  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'send-trx' && ctx.canSign ? <SendTrx /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : route === 'wallets' ? <Wallets /> : <Home />;
+  const screen = route === 'receive' ? <Receive /> : route === 'send' && ctx.canSign ? <Send /> : route === 'send-trx' && ctx.canSign ? <SendTrx /> : route === 'history' ? <History /> : route === 'comments' ? <Comments /> : route === 'contacts' ? <Contacts /> : route === 'wallets' ? <Wallets /> : route === 'settings' ? <Settings /> : <Home />;
   return <Ctx.Provider value={ctx}>{screen}</Ctx.Provider>;
 }
 

@@ -4,6 +4,8 @@ import { encryptSecret } from '../lib/crypto';
 import { saveSeedBlob, type KeyStore } from '../lib/storage';
 import { api, ApiError } from '../lib/api';
 import { Banner, PinPad, confirmMsg, Addr } from '../ui';
+import { shortAddr } from '../lib/money';
+import { Icon } from '../icons';
 import { haptic } from '../lib/telegram';
 
 type Step = 'restore' | 'intro' | 'show' | 'check' | 'pin1' | 'pin2' | 'saving' | 'done';
@@ -41,7 +43,7 @@ export function Onboarding({ store, network, serverAddress, walletIndex = 0, onD
     return (
       <div>
         <h1>Подключить кошелёк</h1>
-        {serverAddress && <p className="hint">Ваш кошелёк <Addr a={serverAddress} /> создан на другом устройстве. Ключ хранится только там, поэтому здесь его нужно восстановить по сид-фразе, которую вы записали.</p>}
+        {serverAddress && <p className="hint">Ваш кошелёк {shortAddr(serverAddress)} создан на другом устройстве. Ключ хранится только там, поэтому здесь его нужно восстановить по сид-фразе, которую вы записали.</p>}
         <textarea rows={4} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="слово1 слово2 слово3 …" value={phrase} onChange={(e) => setPhrase(e.target.value)} />
         <p className="hint">Фраза не уходит на сервер: она шифруется вашим PIN и хранится только на этом телефоне.</p>
         {err && <Banner kind="danger">{err}</Banner>}
@@ -57,7 +59,7 @@ export function Onboarding({ store, network, serverAddress, walletIndex = 0, onD
     return (
       <div>
         <h1>Новый кошелёк</h1>
-        {network === 'nile' && <Banner kind="info">🧪 Тестовая сеть Nile — монеты ненастоящие.</Banner>}
+        {network === 'nile' && <Banner kind="info">Тестовая сеть Nile, монеты ненастоящие.</Banner>}
         {network === 'mainnet' && <Banner kind="warn">Основная сеть TRON — здесь настоящие деньги. Это новая сид-фраза, не та, что была в тестовой сети.</Banner>}
         <p>Сейчас на этом телефоне будет создана сид-фраза — единственный ключ к деньгам.</p>
         <div className="card">
@@ -65,8 +67,8 @@ export function Onboarding({ store, network, serverAddress, walletIndex = 0, onD
           <p>• Никому не показывайте и не отправляйте — ни в чат, ни боту, ни «поддержке».</p>
           <p>• Потеряете и телефон, и фразу — деньги не вернуть.</p>
         </div>
-        {serverAddress && <Banner kind="warn">Сервер уже наблюдает за адресом <Addr a={serverAddress} />. Новый кошелёк заменит его.</Banner>}
-        <div className="tabs">
+        {serverAddress && <Banner kind="warn">Сервер уже наблюдает за адресом {shortAddr(serverAddress)}. Новый кошелёк заменит его.</Banner>}
+        <div className="seg">
           <button className={words === 12 ? 'on' : ''} onClick={() => setWords(12)}>12 слов</button>
           <button className={words === 24 ? 'on' : ''} onClick={() => setWords(24)}>24 слова</button>
         </div>
@@ -80,7 +82,8 @@ export function Onboarding({ store, network, serverAddress, walletIndex = 0, onD
         <h1>Запишите сид-фразу</h1>
         <p className="hint">Запишите слова по порядку. Скриншот делать не стоит: он попадёт в облако.</p>
         <div className="card seed">{list.map((w, i) => <div key={i}><span>{i + 1}</span>{w}</div>)}</div>
-        <p className="hint">Адрес этого кошелька: <Addr a={address} /></p>
+        <p className="hint">Адрес этого кошелька</p>
+        <Addr a={address} />
         <button onClick={() => setStep('check')}>Я записал(а)</button>
       </div>
     );
@@ -145,11 +148,11 @@ export function Onboarding({ store, network, serverAddress, walletIndex = 0, onD
       />
     );
 
-  if (step === 'saving') return <div className="status"><div className="icon">🔐</div><p>Шифрую и сохраняю…</p></div>;
+  if (step === 'saving') return <div className="status"><Icon name="lock" size={54} width={1.4} /><p>Шифрую и сохраняю…</p></div>;
 
   return (
     <div className="status">
-      <div className="icon">✅</div>
+      <div className="ring"><Icon name="check" size={42} width={2} /></div>
       <h1>{restored ? 'Кошелёк подключён' : 'Кошелёк создан'}</h1>
       <p className="hint">Ключ зашифрован и лежит в защищённом хранилище телефона. На сервер ушёл только адрес.</p>
       <button onClick={onDone}>Открыть кошелёк</button>

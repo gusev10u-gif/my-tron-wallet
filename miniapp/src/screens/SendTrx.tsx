@@ -4,7 +4,8 @@ import { findSimilar } from '../lib/poison';
 import { fmt, parseUsdt } from '../lib/money';
 import { buildSignedTrxTransfer, isTronAddress } from '../lib/wallet';
 import { useWallet } from '../wallet-context';
-import { Addr, Banner, PinPad, Top, copy, navigate } from '../ui';
+import { Addr, Banner, PinPad, Row, Top, copy, navigate } from '../ui';
+import { Icon } from '../icons';
 import { haptic, tg } from '../lib/telegram';
 import { bioEnabled, bioLabel, pinByBio } from '../lib/biometric';
 
@@ -81,6 +82,7 @@ export function SendTrx() {
 
   const waitConfirm = async (txId: string) => {
     for (let n = 0; n < 60; n++) {
+      w.keepAwake();
       await sleep(3000);
       const s = await api.trxStatus(txId).catch(() => null);
       if (s?.status === 'confirmed') { setRun({ state: 'confirmed', txId }); haptic('success'); window.dispatchEvent(new Event('wallet:refresh')); return; }
@@ -98,6 +100,7 @@ export function SendTrx() {
       key = await w.unlock(pin);
     } catch (e) {
       setPinErr((e as Error).message);
+      setStep('pin');
       haptic('error');
       setBusy(false);
       return;
@@ -122,8 +125,8 @@ export function SendTrx() {
     return (
       <div>
         <PinPad title="Введите PIN" hint={`Подписать перевод ${fmt(amountSun ?? 0n)} TRX`} error={pinErr} busy={busy} onDone={onPin}
-          onBiometric={bio ? async () => { const p = await pinByBio('Подписать перевод TRX'); if (p) await onPin(p); } : undefined} bioLabel={bioLabel()} />
-        <button className="link" onClick={() => setStep('confirm')}>Отмена</button>
+          onBiometric={bio ? async () => { const p = await pinByBio('Подписать перевод TRX'); if (p) await onPin(p); } : undefined} bioLabel={bioLabel()}
+          onCancel={() => setStep('confirm')} />
       </div>
     );
 
@@ -133,24 +136,25 @@ export function SendTrx() {
     return (
       <div>
         <Top title={done ? 'Готово' : failed ? 'Не отправлено' : 'Отправка'} back={null} />
-        <p><Addr a={dest} /></p>
+        <div className="sum"><span className="num lg">{fmt(amountSun ?? 0n)} <small>TRX</small></span></div>
+        <div className="card"><Addr a={dest} /></div>
         <div className="card">
-          <div className="stage">
-            <span className={`dot ${run.state}`} />
-            <div style={{ flex: 1 }}>
-              <div className="between"><b>Перевод TRX</b><b>{fmt(amountSun ?? 0n)} TRX</b></div>
-              <div className="hint">{run.state === 'sign' ? 'подписываю…' : run.state === 'sent' ? 'отправлено, жду подтверждения…' : done ? 'подтверждено' : `ошибка: ${run.error}`}</div>
+          <div className={`step ${done ? 'done' : failed ? 'bad' : 'busy'}`}>
+            <span>{done ? <Icon name="check" size={14} width={2.6} /> : 1}</span>
+            <div className="grow">
+              <b>Перевод TRX</b>
+              <div className={failed ? 'err' : 'hint'}>{run.state === 'sign' ? 'подписываю…' : run.state === 'sent' ? 'отправлено, жду подтверждения…' : done ? 'подтверждено' : `ошибка: ${run.error}`}</div>
             </div>
           </div>
         </div>
         {failed && run.txId && <Banner kind="warn">Перевод ушёл в сеть, но подтверждения нет. Не отправляйте повторно, пока не проверите его в Tronscan.</Banner>}
         {run.txId && (
-          <div className="row">
-            <button className="secondary" onClick={() => tg?.openLink(explorer(run.txId!))}>Открыть в Tronscan</button>
-            <button className="secondary" onClick={async () => { if (await copy(explorer(run.txId!))) { setCopied(true); setTimeout(() => setCopied(false), 1500); } }}>{copied ? 'Скопировано ✓' : 'Копировать ссылку'}</button>
+          <div className="group">
+            <Row icon={<Icon name={copied ? 'check' : 'link'} />} title={copied ? 'Ссылка скопирована' : 'Скопировать ссылку'} onClick={async () => { if (await copy(explorer(run.txId!))) { setCopied(true); setTimeout(() => setCopied(false), 1500); } }} />
+            <Row icon={<Icon name="share" />} title="Открыть в Tronscan" onClick={() => tg?.openLink(explorer(run.txId!))} />
           </div>
         )}
-        {(done || failed) && <button onClick={() => navigate('')}>На главную</button>}
+        {(done || failed) && <div className="foot"><button onClick={() => navigate('')}>Готово</button></div>}
       </div>
     );
   }
@@ -160,54 +164,55 @@ export function SendTrx() {
     const lowAfter = left >= 0n && Number(left) / 1e6 < w.state.trxLowThreshold;
     return (
       <div>
-        <Top title="Проверьте перевод" back={null} />
+        <Top title="Проверьте перевод" back={() => setStep('form')} />
+        <div className="sum"><span className="num lg">{fmt(amountSun)} <small>TRX</small></span></div>
         <div className="card">
-          <div className="hint">Получатель{pc.contactName ? `: ${pc.contactName}` : ''}</div>
-          <p><Addr a={dest} /></p>
-          <div className="big">{fmt(amountSun)} TRX</div>
+          <div className="hint" style={{ marginBottom: 8 }}>Получатель{pc.contactName ? `: ${pc.contactName}` : ''}</div>
+          <Addr a={dest} diff={pc.similarTo?.address} />
+        </div>
+        <div className="card">
           <div className="between"><span className="hint">Комиссия сети</span><span>{pc.feeSun ? `≈ ${fmt(pc.feeSun)} TRX` : 'бесплатно'}</span></div>
           {left >= 0n && <div className="between"><span className="hint">Останется в кошельке</span><span>{fmt(left)} TRX</span></div>}
         </div>
-        {pc.similarTo && <Banner kind="danger"><b>Адрес похож на {pc.similarTo.name ? `контакт «${pc.similarTo.name}»` : 'знакомый адрес'}, но это другой адрес.</b> Возможна подмена.</Banner>}
+        {pc.similarTo && <Banner kind="danger"><b>Адрес похож на {pc.similarTo.name ? `контакт «${pc.similarTo.name}»` : 'знакомый адрес'}, но это другой адрес.</b> Отличия выделены красным.</Banner>}
         {!pc.recipientActivated && <Banner kind="warn">На этот адрес ещё никто ничего не отправлял. Проверьте его ещё раз: первый перевод стоит на 1,1 TRX дороже.</Banner>}
         {!pc.enough && <Banner kind="danger">Не хватает TRX: на балансе {fmt(pc.trxSun)} TRX.</Banner>}
         {pc.enough && lowAfter && <Banner kind="warn">После перевода останется мало TRX на комиссии за переводы USDT.</Banner>}
         {!pc.trusted && (
           <Banner kind="warn">
-            Перевод TRX нельзя отменить. Сверьте первые и последние символы адреса с источником.
+            Перевод TRX нельзя отменить. Сверьте адрес с источником целиком, а не только начало и конец.
             <label className="check"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> Адрес проверен</label>
           </Banner>
         )}
-        <button disabled={!pc.enough || (!pc.trusted && !checked)} onClick={() => { setPinErr(''); setStep('pin'); }}>Подтвердить PIN-кодом</button>
-        <button className="link" onClick={() => setStep('form')}>Изменить</button>
+        <div className="foot"><button disabled={!pc.enough || (!pc.trusted && !checked)} onClick={async () => { setPinErr(''); const p = bio ? await pinByBio('Подписать перевод TRX') : null; if (p) await onPin(p); else setStep('pin'); }}>Подписать{bio ? ` по ${bioLabel()}` : ' PIN-кодом'}</button></div>
       </div>
     );
   }
 
   return (
     <div>
-      <Top title="Отправить TRX" />
+      <Top title="Отправить TRX" back="settings" />
       {w.state.network === 'nile' && <Banner kind="info">Тестовая сеть Nile.</Banner>}
       <Banner kind="info">Здесь отправляется <b>TRX</b>, а не USDT. Например, чтобы пополнить баланс сервиса аренды энергии.</Banner>
       <div className="card">
         <div className="hint">Адрес получателя</div>
-        <input value={to} placeholder="T…" autoCapitalize="off" autoCorrect="off" spellCheck={false} onChange={(e) => setTo(e.target.value)} />
+        <input value={to} aria-label="Адрес получателя" placeholder="T…" autoCapitalize="off" autoCorrect="off" spellCheck={false} onChange={(e) => setTo(e.target.value)} />
         <div className="row" style={{ marginTop: 8 }}>
           <button className="secondary" onClick={paste}>Вставить</button>
-          <button className="secondary" onClick={scan}>QR-код</button>
+          {tg?.showScanQrPopup && <button className="secondary" onClick={scan}>QR-код</button>}
         </div>
         {dest && !toValid && <p className="err" style={{ marginTop: 8 }}>Это не адрес TRON.</p>}
-        {toValid && <p style={{ marginTop: 8 }}><Addr a={dest} /></p>}
-        {similar && <p className="err"><b>Похож на контакт «{similar.name}», но это другой адрес.</b> Возможна подмена.</p>}
+        {toValid && <div style={{ marginTop: 10 }}><Addr a={dest} diff={similar?.address} /></div>}
+        {similar && <p className="err" style={{ marginTop: 8 }}><b>Это не адрес «{similar.name}».</b> Начало и конец похожи, середина другая. Так подменяют адреса.</p>}
       </div>
       <div className="card">
         <div className="between"><span className="hint">Сумма, TRX</span>{trxSun != null && <span className="hint">Доступно {fmt(trxSun)} TRX</span>}</div>
-        <input value={amount} inputMode="decimal" placeholder="0" onChange={(e) => setAmount(e.target.value)} />
+        <input value={amount} aria-label="Сумма, TRX" inputMode="decimal" placeholder="0" onChange={(e) => setAmount(e.target.value)} />
         {amount && amountSun == null && <p className="err" style={{ marginTop: 8 }}>Неверная сумма.</p>}
         {amountSun != null && trxSun != null && amountSun > trxSun && <p className="err" style={{ marginTop: 8 }}>Больше, чем есть на балансе.</p>}
       </div>
       {err && <Banner kind="danger">{err}</Banner>}
-      <button disabled={busy || !toValid || !amountSun || amountSun <= 0n || (trxSun != null && amountSun > trxSun)} onClick={review}>Далее</button>
+      <div className="foot"><button disabled={busy || !toValid || !amountSun || amountSun <= 0n || (trxSun != null && amountSun > trxSun)} onClick={review}>Далее</button></div>
     </div>
   );
 }

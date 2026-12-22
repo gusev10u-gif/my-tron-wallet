@@ -14,6 +14,10 @@ export interface WalletCtx {
   unlock: (pin: string) => Promise<{ privateKey: string; address: string }>;
   /** Расшифровать сид один раз и вывести ключи адресов с этими номерами */
   unlockAccounts: (pin: string, indexes: number[]) => Promise<Array<{ privateKey: string; address: string }>>;
+  /** Перешифровать сид новым PIN. Возвращает false, если Face ID после этого нужно включить заново. */
+  changePin: (oldPin: string, newPin: string) => Promise<boolean>;
+  /** Считать кошелёк активным: не блокировать, пока идёт отправка */
+  keepAwake: () => void;
   reload: () => Promise<void>;
   lock: () => void;
 }
