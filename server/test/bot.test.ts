@@ -97,6 +97,21 @@ describe('bot', () => {
     expect(text).toMatch(/примерно на 2 перевод/);
   });
 
+  it('/month присылает отчёт и сверяет остаток с сетью', async () => {
+    const { store, calls, send } = setup();
+    store.setSetting('wallet_address', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t');
+    const row = { direction: 'in' as const, counterparty: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf', fee_sun: null, energy_used: null, status: 'confirmed' as const, block: null, suspicious: 0 };
+    store.insertTx({ ...row, tx_hash: 'a', time: Date.now() - 60 * 86_400_000, amount_raw: '200000000' });
+    store.insertTx({ ...row, tx_hash: 'b', time: Date.now(), amount_raw: '50000000' });
+    await send(OWNER, '/month');
+    const text = String(calls.at(-1)!.payload.text);
+    expect(calls.at(-1)!.payload.parse_mode).toBe('HTML');
+    expect(text).toContain('Входящий остаток: <b>200</b>');
+    expect(text).toMatch(/\+50<\/pre>/);
+    expect(text).toContain('Конечный остаток: <b>250</b>');
+    expect(text).not.toContain('⚠️');
+  });
+
   it('deletes a pasted seed phrase', async () => {
     const { calls, send } = setup();
     await send(OWNER, 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about');
