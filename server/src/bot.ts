@@ -7,6 +7,7 @@ import { isTronAddress } from './tron.js';
 import { getBalanceView } from './balance.js';
 import { formatTrx, formatUsdt, shortAddr } from './money.js';
 import { periodRange, toCsv, toXlsx } from './export.js';
+import { monthReport, monthReportText } from './report.js';
 import type { Notifier } from './notify.js';
 import { logError } from './safe-log.js';
 
@@ -140,7 +141,7 @@ export function createBot(d: BotDeps) {
     await ctx.reply(
       `Личный USDT-кошелёк (TRON).\n` +
         (a ? `Адрес: <code>${a}</code>` : 'Адрес ещё не задан: /address T… или создайте кошелёк в Mini App.') +
-        `\n\n/balance — баланс\n/receive — адрес и QR\n/send — отправить (в Mini App)\n/history — последние операции\n/export — выгрузка CSV/xlsx\n/contacts — контакты\n/test — проверить уведомления\n\nБот не хранит и никогда не спрашивает сид-фразу или PIN.` +
+        `\n\n/balance — баланс\n/receive — адрес и QR\n/send — отправить (в Mini App)\n/history — последние операции\n/month — отчёт за 30 дней: остатки и изменения по дням\n/export — выгрузка CSV/xlsx\n/contacts — контакты\n/test — проверить уведомления\n\nБот не хранит и никогда не спрашивает сид-фразу или PIN.` +
         net,
       { parse_mode: 'HTML', reply_markup: openKb() },
     );
@@ -234,6 +235,22 @@ export function createBot(d: BotDeps) {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
     });
+  });
+
+  // Остаток на начало, изменения по дням, остаток на конец. Считаем по истории и сверяем с сетью.
+  bot.command('month', async (ctx) => {
+    const a = await needAddress(ctx);
+    if (!a) return;
+    const own = store.ownAddresses();
+    const onChain = await Promise.all(own.map((w) => tron.getAccount(w, config.usdtContract)))
+      .then((accs) => accs.reduce((sum, acc) => sum + acc.usdtRaw, 0n))
+      .catch((e) => {
+        logError('month: остаток в сети не получен', e);
+        return null;
+      });
+    // Историю читаем после ответа сети: платёж, пришедший за это время, уже будет в базе.
+    const report = monthReport(store.listTx({ limit: 1_000_000 }), own, config.REPORT_UTC_OFFSET_HOURS);
+    await ctx.reply(monthReportText(report, onChain, own.length), { parse_mode: 'HTML' });
   });
 
   bot.command('export', async (ctx) => {
@@ -356,6 +373,7 @@ export const BOT_COMMANDS = [
   { command: 'receive', description: 'Адрес и QR-код' },
   { command: 'send', description: 'Отправить USDT (Mini App)' },
   { command: 'history', description: 'Последние операции' },
+  { command: 'month', description: 'Отчёт за 30 дней: остатки и изменения' },
   { command: 'export', description: 'Выгрузка CSV / xlsx' },
   { command: 'contacts', description: 'Контакты' },
   { command: 'backup', description: 'Резервная копия базы' },

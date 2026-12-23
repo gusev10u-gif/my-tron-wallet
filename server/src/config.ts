@@ -43,6 +43,8 @@ const schema = z.object({
   // Ночная зашифрованная копия базы в чат с ботом (необязательно): пароль от 12 символов
   BACKUP_PASSWORD: z.string().min(12, 'BACKUP_PASSWORD: не короче 12 символов').optional(),
   BACKUP_HOUR_UTC: z.coerce.number().int().min(0).max(23).default(23),
+  // Границы дней в отчёте /month: сдвиг местного времени от UTC, по умолчанию Дубай (UTC+4)
+  REPORT_UTC_OFFSET_HOURS: z.coerce.number().min(-12).max(14).default(4),
 });
 
 export type Config = ReturnType<typeof loadConfig>;
